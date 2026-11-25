@@ -185,6 +185,10 @@ A rejected PAT logs `asana request failed error=Asana rejected the personal acce
 - **Focus pause**: an activation observer sends `CoreCommand::SetWindowFocused`, so delta polling pauses while the window is unfocused and resumes on return.
 - **Shortcuts**: `Ctrl/Cmd+K` palette, `Esc` closes palette/drawer. The `N` quick-add shortcut is still open.
 
+### Asana write methods
+
+Asana routes task updates on `PUT /tasks/{task_gid}`; there is **no** `PATCH` route and Asana answers `404 No matching route for request` if you try. Every other write the client makes is a `POST` (`/tasks`, `/tasks/{gid}/subtasks`, `/tasks/{gid}/stories`, `/tasks/{gid}/addProject`, `/sections/{sid}/addTask`). Verified against the vendored OAS; `updating_a_task_uses_put` pins the method in a test.
+
 ## Commands
 
 ```text

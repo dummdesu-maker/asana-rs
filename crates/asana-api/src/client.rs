@@ -401,9 +401,11 @@ impl AsanaClient {
     pub async fn update_task(&self, task_gid: &str, patch: TaskPatch) -> Result<Task, ApiError> {
         let path = format!("/tasks/{task_gid}");
         let body = serde_json::json!({ "data": patch.into_body() });
+        // Asana exposes PUT on /tasks/{task_gid}; PATCH answers
+        // "No matching route for request" (HTTP 404).
         let text = self
             .send(
-                Method::PATCH,
+                Method::PUT,
                 &path,
                 &[("opt_fields", TASK_DETAIL_FIELDS)],
                 Some(&body),

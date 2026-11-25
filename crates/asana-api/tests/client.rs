@@ -309,3 +309,38 @@ async fn user_task_lists_have_no_sections() {
             .is_empty()
     );
 }
+#[tokio::test]
+async fn updating_a_task_uses_put_and_only_sends_changed_fields() {
+    let server = MockServer::start().await;
+
+    Mock::given(method("PUT"))
+        .and(path("/tasks/t1"))
+        .and(body_json(
+            json!({ "data": { "assignee": serde_json::Value::Null } }),
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": { "gid": "t1", "name": "Task 1", "completed": false }
+        })))
+        .mount(&server)
+        .await;
+
+    let task = client(&server)
+        .update_task(
+            "t1",
+            asana_api::TaskPatch {
+                assignee: Some(None),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("update succeeds");
+    assert_eq!(task.gid, "t1");
+
+    let requests = server.received_requests().await.expect("requests recorded");
+    assert_eq!(requests.len(), 1);
+    assert_eq!(
+        requests[0].method,
+        wiremock::http::Method::PUT,
+        "Asana only routes PUT on /tasks/{{gid}}"
+    );
+}
