@@ -27,6 +27,8 @@ pub enum DbError {
     Serialize(#[from] serde_json::Error),
     #[error("unsupported schema version {found} (this build understands {expected})")]
     UnsupportedSchema { found: i64, expected: i64 },
+    #[error("could not prepare the cache directory: {0}")]
+    Io(#[from] std::io::Error),
 }
 
 /// Handle to the cache database.
@@ -35,8 +37,13 @@ pub struct Db {
 }
 
 impl Db {
-    /// Opens (and migrates) the cache at `path`.
+    /// Opens (and migrates) the cache at `path`, creating its directory.
     pub fn open(path: &Path) -> Result<Self, DbError> {
+        if let Some(parent) = path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent)?;
+        }
         let conn = Connection::open(path)?;
         Self::init(conn)
     }

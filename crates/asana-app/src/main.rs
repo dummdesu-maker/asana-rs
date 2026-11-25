@@ -10,11 +10,13 @@ use gpui_kit::*;
 
 fn main() {
     let mut bench_startup = false;
+    let mut print_db_path = false;
     let mut db_path: Option<PathBuf> = None;
     let mut args = std::env::args().skip(1);
     while let Some(argument) = args.next() {
         match argument.as_str() {
             "--bench-startup" => bench_startup = true,
+            "--print-db-path" => print_db_path = true,
             "--db-path" => db_path = args.next().map(PathBuf::from),
             other => eprintln!("ignoring unknown argument: {other}"),
         }
@@ -29,6 +31,10 @@ fn main() {
 
     let started = Instant::now();
     let db_path = db_path.unwrap_or_else(asana_core::default_db_path);
+    if print_db_path {
+        println!("{}", db_path.display());
+        return;
+    }
     let core = start_core(db_path);
 
     gpui_kit::application()

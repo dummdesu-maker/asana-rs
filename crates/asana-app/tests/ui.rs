@@ -263,3 +263,34 @@ fn palette_opens_and_closes(cx: &mut TestAppContext) {
     .expect("render palette state");
     assert!(!shell.update(cx, |view, _| view.palette_open()));
 }
+#[gpui_kit::test]
+fn failed_sign_in_always_leaves_the_connecting_state(cx: &mut TestAppContext) {
+    let (window, shell) = open_shell(cx, fake_core());
+    shell.update(cx, |view, _| view.begin_connecting());
+    assert!(shell.update(cx, |view, _| view.is_connecting()));
+
+    apply(
+        cx,
+        window,
+        &shell,
+        CoreEvent::Toast {
+            level: ToastLevel::Error,
+            message: "could not open the cache".into(),
+        },
+    );
+    assert!(
+        !shell.update(cx, |view, _| view.is_connecting()),
+        "an error must not leave the UI spinning"
+    );
+
+    shell.update(cx, |view, _| view.begin_connecting());
+    apply(
+        cx,
+        window,
+        &shell,
+        CoreEvent::AuthRequired {
+            reason: Some("401".into()),
+        },
+    );
+    assert!(!shell.update(cx, |view, _| view.is_connecting()));
+}

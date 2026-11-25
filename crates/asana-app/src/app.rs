@@ -148,6 +148,18 @@ impl AppShell {
         self.tasks.iter().map(|task| task.name.clone()).collect()
     }
 
+    /// Whether a sign-in attempt is in flight.
+    pub fn is_connecting(&self) -> bool {
+        self.connecting
+    }
+
+    /// Simulates pressing Connect without a live core (UI tests only).
+    #[doc(hidden)]
+    pub fn begin_connecting(&mut self) {
+        self.connecting = true;
+        self.pat_error = None;
+    }
+
     /// Task currently open in the detail drawer.
     pub fn selected_task(&self) -> Option<&str> {
         self.selected_task.as_deref()
@@ -293,6 +305,10 @@ impl AppShell {
                 self.syncing = syncing;
             }
             CoreEvent::Toast { level, message } => {
+                self.connecting = false;
+                if !self.authenticated && level == ToastLevel::Error {
+                    self.pat_error = Some(message.clone());
+                }
                 self.status = Some((level, message));
             }
         }

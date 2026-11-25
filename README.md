@@ -159,6 +159,23 @@ Notes:
 
 Logs: `$env:RUST_LOG = 'asana_core=debug,asana_app=debug'` traces commands, rollbacks and sync decisions to stderr.
 
+
+### Troubleshooting a stuck "Connecting..."
+
+Two failure modes used to leave the auth gate spinning forever; both are fixed:
+
+1. **The cache could not be created.** When the OS app-data directory is missing or blocked, `Db::open` failed, the core thread exited and every later command (including `SavePat`) was silently ignored. Now the cache path falls back through app data -> local app data -> the temp directory -> the working directory, a cache failure is reported to the UI as a toast, and the spinner always stops.
+2. **A request could hang.** `reqwest` had no timeouts, so a stalled TLS handshake never returned. Requests now use a 10 s connect timeout and a 30 s total timeout, and any API error clears the spinner and shows the reason on the gate.
+
+Diagnostics:
+
+```text
+target\debug\asana-rs.exe --print-db-path     # where the cache will be written
+$env:RUST_LOG = 'asana_core=debug,info'; target\debug\asana-rs.exe   # request and sync tracing
+```
+
+A rejected PAT logs `asana request failed error=Asana rejected the personal access token (HTTP 401)` and returns to the gate. A PAT that is valid but lacks `users:read` surfaces as a `403` toast instead of a hang.
+
 ## Commands
 
 ```text

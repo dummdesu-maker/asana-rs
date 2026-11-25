@@ -178,6 +178,8 @@ impl AsanaClient {
     ) -> Result<Self, ApiError> {
         let http = Client::builder()
             .user_agent(concat!("asana-rs/", env!("CARGO_PKG_VERSION")))
+            .connect_timeout(std::time::Duration::from_secs(10))
+            .timeout(std::time::Duration::from_secs(30))
             .build()?;
         Ok(Self {
             http,

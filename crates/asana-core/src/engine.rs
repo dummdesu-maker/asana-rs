@@ -207,6 +207,7 @@ impl Engine {
     }
 
     fn handle_api_error(&mut self, error: &ApiError, context: &str) {
+        tracing::warn!(%error, context, "asana request failed");
         if error.clears_credentials() {
             let _ = self.store.clear_pat();
             self.client = None;
@@ -1351,6 +1352,10 @@ pub fn spawn(config: EngineConfig, store: Arc<dyn TokenStore>) -> std::io::Resul
                     Ok(db) => db,
                     Err(err) => {
                         tracing::error!(error = %err, "could not open the cache");
+                        let _ = event_tx.try_send(CoreEvent::Toast {
+                            level: ToastLevel::Error,
+                            message: format!("could not open the cache: {err}"),
+                        });
                         return;
                     }
                 };
