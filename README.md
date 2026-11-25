@@ -128,6 +128,37 @@ Notes:
 - **Command palette**: `Search` opens it, fuzzy-ranks cached tasks via `crates/asana-app/src/search.rs` (subsequence scoring with prefix/word-start weighting, unit-tested) and selects a task on click.
 - Still open for the M4 gate: `DatePicker` for `due_on`, assignee and section `Select` controls, and the `Cmd/Ctrl+K` key binding (currently a toolbar button).
 
+
+### Validating the drawer by hand
+
+1. Create a Personal Access Token in Asana: **Settings -> Apps -> Developer apps -> Create new token** (a token with at least `tasks:read` / `tasks:write` scopes).
+2. Build the binary once (GNU toolchain on this machine, since there is no MSVC linker):
+
+   ```text
+   $env:TMP = (Resolve-Path target/tmp).Path   # only needed while compiling rusqlite
+   cargo +stable-x86_64-pc-windows-gnu build -p asana-app
+   ```
+
+3. Run it, either with the auth gate or by injecting the token (debug builds only):
+
+   ```text
+   .\target\debug\asana-rs.exe                       # paste the PAT into the gate
+   $env:ASANA_PAT = '1/1234...'; .\target\debug\asana-rs.exe   # skips the keychain
+   ```
+
+   Use `--db-path .\bench\scratch.db` to keep an experiment out of the real cache. The default cache is `%APPDATA%\asana-rs\asana-rs\data\asana_cache.db`; the PAT otherwise lives in Windows Credential Manager under service `asana-rs`, user `pat`.
+4. Pick a project in the sidebar, then click a task row: the drawer opens on the right with the title, completion toggle, Markdown description, subtasks and comments.
+5. Exercise each control and confirm the effect in the Asana web UI:
+   - `Edit` -> change the title -> `Save` (the list row updates immediately, then reconciles with the server).
+   - Toggle `Completed`.
+   - `Edit notes` -> change the description -> `Save notes`.
+   - Type a subtask -> `Add` (the input keeps its text after submitting; clearing input state has no public API yet).
+   - Type a comment -> `Send`.
+6. Check failure handling with the network off or a revoked token: mutations must revert and surface a toast in the status strip; a revoked PAT (`401`) returns to the auth gate.
+7. Restart the app: the task list renders from the cache before the network sync completes, and the edits are still there.
+
+Logs: `$env:RUST_LOG = 'asana_core=debug,asana_app=debug'` traces commands, rollbacks and sync decisions to stderr.
+
 ## Commands
 
 ```text

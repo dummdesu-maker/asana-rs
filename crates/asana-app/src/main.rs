@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use asana_app::AppShell;
-use asana_core::{CoreHandle, EngineConfig, KeyringTokenStore};
+use asana_core::{CoreHandle, EngineConfig, KeyringTokenStore, MemoryTokenStore, TokenStore};
 use gpui_kit::*;
 
 fn main() {
@@ -47,8 +47,28 @@ fn main() {
 }
 
 /// Starts the core engine on its own thread and returns a handle to it.
+///
+/// In debug builds `ASANA_PAT` short-circuits the OS keychain, which keeps
+/// local testing from touching the Credential Manager. Release builds only
+/// ever read the keychain.
 fn start_core(db_path: PathBuf) -> CoreHandle {
     let config = EngineConfig::new(db_path);
-    let store = Arc::new(KeyringTokenStore::new());
+    let store: Arc<dyn TokenStore> = match debug_pat() {
+        Some(pat) => Arc::new(MemoryTokenStore::with_pat(pat)),
+        None => Arc::new(KeyringTokenStore::new()),
+    };
     asana_core::spawn(config, store).expect("could not start the core engine")
+}
+
+#[cfg(debug_assertions)]
+fn debug_pat() -> Option<String> {
+    std::env::var("ASANA_PAT")
+        .ok()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+}
+
+#[cfg(not(debug_assertions))]
+fn debug_pat() -> Option<String> {
+    None
 }

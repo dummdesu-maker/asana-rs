@@ -24,6 +24,8 @@ use gpui_kit::component::{
 };
 use gpui_kit::*;
 
+actions!(asana_app_shortcuts, [TogglePalette, CloseOverlay]);
+
 /// One flattened row of the center list: a section header or a task.
 #[derive(Clone)]
 enum Row {
@@ -74,6 +76,12 @@ impl AppShell {
 
         let subtask_input = cx.new(|cx| InputState::new(window, cx).placeholder("Add a subtask"));
         let comment_input = cx.new(|cx| InputState::new(window, cx).placeholder("Write a comment"));
+
+        cx.bind_keys([
+            KeyBinding::new("ctrl-k", TogglePalette, None),
+            KeyBinding::new("cmd-k", TogglePalette, None),
+            KeyBinding::new("escape", CloseOverlay, None),
+        ]);
 
         let events = core.events.clone();
         let pump = cx.spawn(async move |this, cx| {
@@ -976,14 +984,30 @@ impl Render for AppShell {
         let drawer = self.render_drawer(cx);
         let status = self.render_status();
 
-        div()
+        let mut root = div()
             .size_full()
             .flex()
             .child(div().w(px(260.0)).h_full().child(sidebar))
             .child(div().flex_1().h_full().child(body))
             .children(drawer)
-            .child(status)
-            .into_any_element()
+            .child(status);
+
+        root = root.on_action(cx.listener(|this, _: &TogglePalette, window, cx| {
+            if this.palette_open {
+                this.close_palette(cx);
+            } else {
+                this.open_palette(window, cx);
+            }
+        }));
+        root = root.on_action(cx.listener(|this, _: &CloseOverlay, _window, cx| {
+            if this.palette_open {
+                this.close_palette(cx);
+            } else if this.selected_task.is_some() {
+                this.close_drawer(cx);
+            }
+        }));
+
+        root.into_any_element()
     }
 }
 
