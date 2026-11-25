@@ -283,6 +283,14 @@ impl AppShell {
                 self.view_mode = view_mode;
                 self.search_index = searchable_tasks;
                 self.rebuild_rows();
+                #[cfg(debug_assertions)]
+                if self.selected_task.is_none()
+                    && let Ok(gid) = std::env::var("ASANA_DEBUG_OPEN_TASK")
+                    && !gid.trim().is_empty()
+                {
+                    // Diagnostics: open the drawer for a gid without clicking.
+                    self.request_task(gid.trim().to_string());
+                }
             }
             CoreEvent::WorkspaceDataUpdated {
                 workspace_gid: _,
@@ -1248,6 +1256,7 @@ impl AppShell {
                 .child(Icon::new(icon).w(px(14.)).h(px(14.)).text_color(muted))
                 .child(
                     Label::new(text.to_string())
+                        .id(ElementId::Name(format!("section-label-{text}").into()))
                         .text_xs()
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(muted),
@@ -1528,7 +1537,12 @@ impl AppShell {
                             .font_weight(FontWeight::SEMIBOLD)
                             .flex_1(),
                     )
-                    .child(Label::new(count.to_string()).text_xs().text_color(muted))
+                    .child(
+                        Label::new(count.to_string())
+                            .id(ElementId::Name(format!("count-{count}").into()))
+                            .text_xs()
+                            .text_color(muted),
+                    )
                     .into_any_element()
             }
             Some(Row::Task(task)) => {
@@ -2093,7 +2107,12 @@ fn avatar(name: &str, size: f32, background: Hsla, foreground: Hsla) -> AnyEleme
         .flex()
         .items_center()
         .justify_center()
-        .child(Label::new(initials(name)).text_xs().text_color(foreground))
+        .child(
+            Label::new(initials(name))
+                .id(ElementId::Name(format!("avatar-{}", initials(name)).into()))
+                .text_xs()
+                .text_color(foreground),
+        )
         .into_any_element()
 }
 
@@ -2121,7 +2140,12 @@ fn due_chip(due: String, overdue: bool, muted: Hsla, danger: Hsla, background: H
                 .h(px(12.))
                 .text_color(color),
         )
-        .child(Label::new(due).text_xs().text_color(color))
+        .child(
+            Label::new(due.clone())
+                .id(ElementId::Name(format!("due-{due}").into()))
+                .text_xs()
+                .text_color(color),
+        )
         .into_any_element()
 }
 
@@ -2159,7 +2183,12 @@ fn property_row(
                 .gap_2()
                 .items_center()
                 .child(Icon::new(icon).w(px(14.)).h(px(14.)).text_color(muted))
-                .child(Label::new(label.to_string()).text_xs().text_color(muted)),
+                .child(
+                    Label::new(label.to_string())
+                        .id(ElementId::Name(format!("property-{label}").into()))
+                        .text_xs()
+                        .text_color(muted),
+                ),
         )
         .child(div().flex_1().min_w(px(0.)).child(control))
         .into_any_element()

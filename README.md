@@ -172,7 +172,15 @@ Diagnostics:
 ```text
 target\debug\asana-rs.exe --print-db-path     # where the cache will be written
 $env:RUST_LOG = 'asana_core=debug,info'; target\debug\asana-rs.exe   # request and sync tracing
+
+# Debug builds only: open the drawer on start for UI work without clicking.
+$env:ASANA_DEBUG_OPEN_TASK = '1220909381501629'; target\debug\asana-rs.exe
 ```
+
+Icons come from `gpui_kit::assets::AllAssets`. The plain `Assets` bundle carries
+only the default component subset, so the Lucide icons the shell uses
+(`calendar-days`, `hash`, `list`, `kanban`, ...) load as missing assets and the
+failed SVG nodes collide in the accessibility tree.
 
 A rejected PAT logs `asana request failed error=Asana rejected the personal access token (HTTP 401)` and returns to the gate. A PAT that is valid but lacks `users:read` surfaces as a `403` toast instead of a hang.
 
