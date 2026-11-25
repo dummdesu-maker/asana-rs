@@ -11,6 +11,7 @@ use asana_core::{
     CoreCommand, CoreEvent, CoreHandle, DueUpdate, ProjectSummary, SearchTaskEntry, SectionSummary,
     StoryItem, TaskDetail, TaskListItem, ToastLevel, ViewMode, WorkspaceSummary,
 };
+use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     checkbox::Checkbox,
@@ -18,6 +19,7 @@ use gpui_kit::component::{
     h_flex,
     input::{Input, InputState, Textarea, TextareaState},
     label::Label,
+    notification::{Notification, NotificationType},
     scroll::ScrollableElement as _,
     sidebar::{Sidebar, SidebarFooter, SidebarGroup, SidebarHeader, SidebarMenu, SidebarMenuItem},
     text::TextView,
@@ -66,6 +68,8 @@ pub struct AppShell {
     notes_edit: Option<Entity<TextareaState>>,
     date_picker: Option<Entity<DatePickerState>>,
     _date_subscription: Option<Subscription>,
+    pending_toasts: Vec<(ToastLevel, String)>,
+    _activation: Option<Subscription>,
     subtask_input: Entity<InputState>,
     comment_input: Entity<InputState>,
     _pump: Task<()>,
@@ -85,6 +89,12 @@ impl AppShell {
             KeyBinding::new("cmd-k", TogglePalette, None),
             KeyBinding::new("escape", CloseOverlay, None),
         ]);
+
+        let activation = cx.observe_window_activation(window, |this, window, cx| {
+            let focused = window.is_window_active();
+            this.send(CoreCommand::SetWindowFocused(focused));
+            cx.notify();
+        });
 
         let events = core.events.clone();
         let pump = cx.spawn(async move |this, cx| {
@@ -132,8 +142,10 @@ impl AppShell {
             notes_edit: None,
             date_picker: None,
             _date_subscription: None,
+            pending_toasts: Vec::new(),
             subtask_input,
             comment_input,
+            _activation: Some(activation),
             _pump: pump,
         }
     }
@@ -314,6 +326,7 @@ impl AppShell {
                 if !self.authenticated && level == ToastLevel::Error {
                     self.pat_error = Some(message.clone());
                 }
+                self.pending_toasts.push((level, message.clone()));
                 self.status = Some((level, message));
             }
         }
@@ -773,6 +786,28 @@ impl AppShell {
                                 .map(|picker| DatePicker::new(&picker).into_any_element()),
                         ),
                 )
+                .child(Label::new("Move to section"))
+                .child(h_flex().gap_1().flex_wrap().children(
+                    self.sections.clone().into_iter().map(|section| {
+                        let section_gid = section.gid.clone();
+                        let container = self.active_container.clone();
+                        Button::new(ElementId::Name(format!("move-{}", section.gid).into()))
+                            .label(section.name.clone())
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                let (Some(container_gid), Some(task_gid)) =
+                                    (container.clone(), this.selected_task.clone())
+                                else {
+                                    return;
+                                };
+                                this.send(CoreCommand::MoveTaskToSection {
+                                    container_gid,
+                                    task_gid,
+                                    target_section_gid: section_gid.clone(),
+                                });
+                                cx.notify();
+                            }))
+                    }),
+                ))
                 .child(Label::new("Description"))
                 .child(notes_area)
                 .child(Label::new("Subtasks"))
@@ -1148,8 +1183,18 @@ impl AppShell {
 }
 
 impl Render for AppShell {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.maybe_report_bench();
+
+        for (level, message) in std::mem::take(&mut self.pending_toasts) {
+            let kind = match level {
+                ToastLevel::Info => NotificationType::Info,
+                ToastLevel::Success => NotificationType::Success,
+                ToastLevel::Warning => NotificationType::Warning,
+                ToastLevel::Error => NotificationType::Error,
+            };
+            window.push_notification(Notification::new().message(message).with_type(kind), cx);
+        }
 
         if !self.authenticated {
             return self.render_auth_gate(cx);

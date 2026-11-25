@@ -15,7 +15,7 @@ records the review that produced it.
 | 2 | SQLite cache, keyring auth, optimistic sync engine | **implemented** |
 | 3 | GPUI shell, auth gate, sidebar, virtualized list | **implemented** (bench measured in a bench profile; see notes) |
 | 4 | Task drawer, quick add, command palette | **drawer + palette** (date/assignee selectors and ⌘K binding pending) |
-| 5 | Kanban board, release polish | not started |
+| 5 | Kanban board, release polish | **implemented** (drag-and-drop replaced by the section picker) |
 
 ## Toolchain
 
@@ -175,6 +175,15 @@ $env:RUST_LOG = 'asana_core=debug,info'; target\debug\asana-rs.exe   # request a
 ```
 
 A rejected PAT logs `asana request failed error=Asana rejected the personal access token (HTTP 401)` and returns to the gate. A PAT that is valid but lacks `users:read` surfaces as a `403` toast instead of a hang.
+
+
+### Milestone 5 notes
+
+- **Board view**: List/Board buttons in the header switch the center pane; the choice is persisted (`CoreCommand::SaveViewMode`). Board mode renders one horizontally scrolling column per section plus a *No section* column, with cards showing title, due date, assignee and a completion checkbox; clicking a card opens the drawer.
+- **Moving cards**: the drawer has a *Move to section* row of section buttons driving `CoreCommand::MoveTaskToSection`. SPEC3 allows the section picker as the acceptance criterion; drag-and-drop is deliberately not implemented yet (GPUI's drag/drop API needs its own verification pass).
+- **Notifications**: core toasts now surface both in the status strip and through `window.push_notification` so GPUI Kit renders them above the view.
+- **Focus pause**: an activation observer sends `CoreCommand::SetWindowFocused`, so delta polling pauses while the window is unfocused and resumes on return.
+- **Shortcuts**: `Ctrl/Cmd+K` palette, `Esc` closes palette/drawer. The `N` quick-add shortcut is still open.
 
 ## Commands
 
