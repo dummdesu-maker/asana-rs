@@ -8,12 +8,13 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use asana_core::{
-    CoreCommand, CoreEvent, CoreHandle, ProjectSummary, SearchTaskEntry, SectionSummary, StoryItem,
-    TaskDetail, TaskListItem, ToastLevel, ViewMode, WorkspaceSummary,
+    CoreCommand, CoreEvent, CoreHandle, DueUpdate, ProjectSummary, SearchTaskEntry, SectionSummary,
+    StoryItem, TaskDetail, TaskListItem, ToastLevel, ViewMode, WorkspaceSummary,
 };
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     checkbox::Checkbox,
+    date_picker::{DatePicker, DatePickerEvent, DatePickerState, DateTime as PickerDateTime},
     h_flex,
     input::{Input, InputState, Textarea, TextareaState},
     label::Label,
@@ -63,6 +64,8 @@ pub struct AppShell {
     selected_task: Option<String>,
     title_edit: Option<Entity<InputState>>,
     notes_edit: Option<Entity<TextareaState>>,
+    date_picker: Option<Entity<DatePickerState>>,
+    _date_subscription: Option<Subscription>,
     subtask_input: Entity<InputState>,
     comment_input: Entity<InputState>,
     _pump: Task<()>,
@@ -127,6 +130,8 @@ impl AppShell {
             selected_task: None,
             title_edit: None,
             notes_edit: None,
+            date_picker: None,
+            _date_subscription: None,
             subtask_input,
             comment_input,
             _pump: pump,
@@ -409,6 +414,8 @@ impl AppShell {
         self.detail = None;
         self.subtasks.clear();
         self.stories.clear();
+        self.date_picker = None;
+        self._date_subscription = None;
         self.send(CoreCommand::SelectTask {
             requested_gid: task_gid.clone(),
             task_gid,
@@ -421,6 +428,31 @@ impl AppShell {
         self.detail = None;
         self.title_edit = None;
         self.notes_edit = None;
+        cx.notify();
+    }
+
+    fn open_date_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let picker = cx.new(|cx| DatePickerState::new(window, cx));
+        let subscription = cx.subscribe(&picker, |this, _picker, event: &DatePickerEvent, cx| {
+            let DatePickerEvent::Change(PickerDateTime::Single(Some(value))) = event else {
+                return;
+            };
+            let due = value.date().strftime("%Y-%m-%d").to_string();
+            if let Some(task_gid) = this.selected_task.clone() {
+                this.send(CoreCommand::UpdateTask {
+                    task_gid,
+                    name: None,
+                    notes: None,
+                    due: Some(DueUpdate::Date(due)),
+                    assignee_gid: None,
+                });
+            }
+            this.date_picker = None;
+            this._date_subscription = None;
+            cx.notify();
+        });
+        self.date_picker = Some(picker);
+        self._date_subscription = Some(subscription);
         cx.notify();
     }
 
@@ -724,6 +756,23 @@ impl AppShell {
                 .child(header)
                 .child(title_area)
                 .child(completion)
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .items_center()
+                        .child(Label::new(match detail.due_on.clone() {
+                            Some(due) => format!("Due {due}"),
+                            None => "No due date".to_string(),
+                        }))
+                        .child(Button::new("pick-due").label("Set due date").on_click(
+                            cx.listener(|this, _, window, cx| this.open_date_picker(window, cx)),
+                        ))
+                        .children(
+                            self.date_picker
+                                .clone()
+                                .map(|picker| DatePicker::new(&picker).into_any_element()),
+                        ),
+                )
                 .child(Label::new("Description"))
                 .child(notes_area)
                 .child(Label::new("Subtasks"))
