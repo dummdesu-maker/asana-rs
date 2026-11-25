@@ -819,17 +819,30 @@ impl Db {
         Ok(())
     }
 
-    /// Reads a single task list row.
-    pub fn task_item(&self, task_gid: &str) -> Result<Option<TaskListItem>, DbError> {
+    /// Reads a single task list row, resolved against a container.
+    ///
+    /// A task can be multi-homed, so `section_gid` only has one correct answer
+    /// per container: pass the container whose list will render the row. Without
+    /// a hint the row carries no section, which keeps the value honest instead
+    /// of guessing.
+    pub fn task_item(
+        &self,
+        task_gid: &str,
+        container_hint: Option<&str>,
+    ) -> Result<Option<TaskListItem>, DbError> {
         let mut statement = self.conn.prepare(
-            "SELECT gid, name, completed, due_on, due_at, assignee_name, num_subtasks,
-                    NULL, 0, modified_at, sync_pending
-             FROM tasks WHERE gid = ?1",
+            "SELECT t.gid, t.name, t.completed, t.due_on, t.due_at, t.assignee_name,
+                    t.num_subtasks, m.section_gid, COALESCE(m.position, 0), t.modified_at,
+                    t.sync_pending
+             FROM tasks t
+             LEFT JOIN task_memberships m
+                 ON m.task_gid = t.gid AND m.container_gid = ?2
+             WHERE t.gid = ?1",
         )?;
         let now = Utc::now();
         let today = chrono::Local::now().date_naive();
         let row = statement
-            .query_row(params![task_gid], |row| {
+            .query_row(params![task_gid, container_hint], |row| {
                 let completed: i64 = row.get(2)?;
                 let due_on: Option<String> = row.get(3)?;
                 let due_at: Option<String> = row.get(4)?;
@@ -848,8 +861,8 @@ impl Db {
                     due_at,
                     assignee_name: row.get(5)?,
                     num_subtasks: row.get(6)?,
-                    section_gid: None,
-                    position: 0,
+                    section_gid: row.get(7)?,
+                    position: row.get(8)?,
                     modified_at: row.get(9)?,
                     sync_pending: row.get::<_, i64>(10)? != 0,
                 })
@@ -914,12 +927,18 @@ impl Db {
         Ok(())
     }
 
-    /// Stories of a task, oldest first.
+    /// Comments on a task, oldest first.
+    ///
+    /// Asana also stores system activity ("assigned", "marked complete") as
+    /// stories; those carry no body, so rendering them as comments would show a
+    /// bare author name. Only user comments reach the feed.
     pub fn stories(&self, task_gid: &str) -> Result<Vec<StoryItem>, DbError> {
         let mut statement = self.conn.prepare(
             "SELECT gid, created_by_name, COALESCE(text_md, ''), COALESCE(resource_subtype, ''),
                     created_at
-             FROM stories WHERE task_gid = ?1 ORDER BY created_at",
+             FROM stories WHERE task_gid = ?1
+               AND COALESCE(resource_subtype, '') IN ('', 'comment', 'comment_added')
+             ORDER BY created_at",
         )?;
         let rows = statement
             .query_map(params![task_gid], |row| {
@@ -1007,27 +1026,6 @@ impl Db {
                 task.modified_at
             ],
         )?;
-        Ok(())
-    }
-
-    /// Records a pending mutation for replay/audit.
-    pub fn record_pending_mutation(
-        &self,
-        task_gid: &str,
-        op_json: &str,
-        created_at: i64,
-    ) -> Result<i64, DbError> {
-        self.conn.execute(
-            "INSERT INTO pending_mutations (task_gid, op_json, created_at) VALUES (?1, ?2, ?3)",
-            params![task_gid, op_json, created_at],
-        )?;
-        Ok(self.conn.last_insert_rowid())
-    }
-
-    /// Removes a recorded mutation once it settles.
-    pub fn clear_pending_mutation(&self, id: i64) -> Result<(), DbError> {
-        self.conn
-            .execute("DELETE FROM pending_mutations WHERE id = ?1", params![id])?;
         Ok(())
     }
 

@@ -56,6 +56,54 @@ async fn follows_offset_pagination() {
     assert_eq!(gids, vec!["t1", "t2"]);
 }
 
+/// Asana's `next_page.path` already contains `limit` and `offset`; the client
+/// must use it verbatim instead of appending a second offset.
+#[tokio::test]
+async fn uses_the_next_page_path_verbatim() {
+    let server = MockServer::start().await;
+
+    Mock::given(method("GET"))
+        .and(path("/projects/1/tasks"))
+        .and(query_param("offset", "page-2"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": [{ "gid": "t2", "name": "Second" }],
+            "next_page": null
+        })))
+        .mount(&server)
+        .await;
+
+    Mock::given(method("GET"))
+        .and(path("/projects/1/tasks"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": [{ "gid": "t1", "name": "First" }],
+            "next_page": {
+                "offset": "page-2",
+                "path": "/projects/1/tasks?limit=100&offset=page-2"
+            }
+        })))
+        .mount(&server)
+        .await;
+
+    let tasks = client(&server)
+        .project_tasks("1")
+        .await
+        .expect("paginated request succeeds");
+    assert_eq!(tasks.len(), 2);
+
+    let requests = server.received_requests().await.expect("requests recorded");
+    let second = requests[1].url.query().expect("query string");
+    assert_eq!(
+        second.matches("offset=").count(),
+        1,
+        "offset must be sent once, got {second}"
+    );
+    assert_eq!(
+        second.matches("limit=").count(),
+        1,
+        "limit must be sent once, got {second}"
+    );
+}
+
 #[tokio::test]
 async fn pagination_requests_one_hundred_per_page() {
     let server = MockServer::start().await;

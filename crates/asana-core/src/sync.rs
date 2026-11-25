@@ -21,6 +21,8 @@ pub struct DeltaEvents {
     pub removed: Vec<String>,
     /// Tasks restored from the trash.
     pub undeleted: Vec<String>,
+    /// Tasks whose comment feed changed (story events hang off a task).
+    pub story_tasks: Vec<String>,
     /// Whether a section structure change was observed.
     pub section_changed: bool,
 }
@@ -32,6 +34,7 @@ impl DeltaEvents {
             && self.deleted.is_empty()
             && self.removed.is_empty()
             && self.undeleted.is_empty()
+            && self.story_tasks.is_empty()
             && !self.section_changed
     }
 
@@ -54,6 +57,24 @@ pub fn classify(events: &[Event], container_gid: &str) -> DeltaEvents {
     let mut delta = DeltaEvents::default();
 
     for event in events {
+        // Story events are only observable through the task they belong to, so
+        // all of them (added, changed, deleted) mean "refresh that task's feed".
+        if event
+            .resource
+            .as_ref()
+            .and_then(|resource| resource.resource_type.as_deref())
+            == Some("story")
+        {
+            if let Some(task_gid) = event
+                .parent
+                .as_ref()
+                .and_then(|parent| parent.gid.as_deref())
+            {
+                delta.story_tasks.push(task_gid.to_string());
+            }
+            continue;
+        }
+
         let action = event.action().unwrap_or_default();
         match action {
             "removed" => {
@@ -102,6 +123,8 @@ pub fn classify(events: &[Event], container_gid: &str) -> DeltaEvents {
     delta.removed.dedup();
     delta.undeleted.sort();
     delta.undeleted.dedup();
+    delta.story_tasks.sort();
+    delta.story_tasks.dedup();
     delta
 }
 

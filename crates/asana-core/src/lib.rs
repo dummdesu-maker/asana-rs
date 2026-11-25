@@ -58,6 +58,3 @@ fn cache_candidates() -> Vec<std::path::PathBuf> {
     candidates.push(std::path::PathBuf::from("asana_cache.db"));
     candidates
 }
-
-/// Version of the core crate, exported for diagnostics.
-pub const VERSION: &str = env!("CARGO_PKG_VERSION");

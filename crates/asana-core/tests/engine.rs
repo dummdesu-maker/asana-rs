@@ -27,6 +27,14 @@ fn engine(server: &MockServer) -> (Engine, async_channel::Receiver<CoreEvent>) {
     (Engine::new(config, db, store, tx), rx)
 }
 
+/// Stories from the last `TaskDetailLoaded` in a batch of events.
+fn detail_stories(events: &[CoreEvent]) -> Option<Vec<asana_core::StoryItem>> {
+    events.iter().rev().find_map(|event| match event {
+        CoreEvent::TaskDetailLoaded { stories, .. } => Some(stories.clone()),
+        _ => None,
+    })
+}
+
 fn collect(rx: &async_channel::Receiver<CoreEvent>) -> Vec<CoreEvent> {
     let mut events = Vec::new();
     while let Ok(event) = rx.try_recv() {
@@ -168,7 +176,8 @@ async fn failed_toggle_rolls_back_and_reports_a_toast() {
     mount_bootstrap(&server).await;
     mount_initial_sync_token(&server, "tok1").await;
 
-    Mock::given(method("PATCH"))
+    // The client writes task updates with PUT (Asana has no PATCH route).
+    Mock::given(method("PUT"))
         .and(path("/tasks/t1"))
         .and(body_json(json!({ "data": { "completed": true } })))
         .respond_with(ResponseTemplate::new(400).set_body_json(json!({
@@ -187,7 +196,11 @@ async fn failed_toggle_rolls_back_and_reports_a_toast() {
         })
         .await;
 
-    let item = engine.db().task_item("t1").expect("task").expect("row");
+    let item = engine
+        .db()
+        .task_item("t1", Some("p1"))
+        .expect("task")
+        .expect("row");
     assert!(!item.completed, "the optimistic write must be rolled back");
     assert!(!item.sync_pending, "no pending flag may survive a failure");
 
@@ -272,10 +285,18 @@ async fn events_poll_drains_has_more_and_applies_tombstones() {
 
     engine.poll_once().await;
 
-    let t2 = engine.db().task_item("t2").expect("task").expect("row");
+    let t2 = engine
+        .db()
+        .task_item("t2", Some("p1"))
+        .expect("task")
+        .expect("row");
     assert_eq!(t2.name, "Renamed remotely");
     assert!(
-        engine.db().task_item("t3").expect("task").is_none(),
+        engine
+            .db()
+            .task_item("t3", Some("p1"))
+            .expect("task")
+            .is_none(),
         "tombstoned"
     );
     assert_eq!(
@@ -415,5 +436,92 @@ async fn my_tasks_polls_by_refetching_and_never_uses_events() {
             .iter()
             .any(|request| request.url.path() == "/events"),
         "user task lists are not event-capable"
+    );
+}
+/// A story event has no dedicated event type on the wire: it must refresh the
+/// task's comment feed and reach the open drawer.
+#[tokio::test]
+async fn a_story_event_refreshes_the_open_comment_feed() {
+    let server = MockServer::start().await;
+    mount_bootstrap(&server).await;
+
+    Mock::given(method("GET"))
+        .and(path("/tasks/t1"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": {
+                "gid": "t1", "name": "Ship it", "completed": false,
+                "notes": "body", "modified_at": "2026-11-24T10:00:00.000Z",
+                "memberships": [{ "project": { "gid": "p1" }, "section": { "gid": "s1" } }]
+            }
+        })))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/tasks/t1/subtasks"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "data": [] })))
+        .mount(&server)
+        .await;
+    // Opening the drawer happens before the event; wiremock matches mocks in
+    // mount order, so the single-shot response goes first.
+    Mock::given(method("GET"))
+        .and(path("/tasks/t1/stories"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": [
+                { "gid": "st1", "text": "first", "resource_subtype": "comment_added", "created_at": "2026-11-24T10:01:00.000Z", "created_by": { "gid": "u1", "name": "Ada" } },
+                { "gid": "st9", "text": "", "resource_subtype": "assigned", "created_at": "2026-11-24T10:02:00.000Z", "created_by": { "gid": "u1", "name": "Ada" } }
+            ]
+        })))
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    // Every later fetch sees the comment the event announced.
+    Mock::given(method("GET"))
+        .and(path("/tasks/t1/stories"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": [
+                { "gid": "st1", "text": "first", "resource_subtype": "comment_added", "created_at": "2026-11-24T10:01:00.000Z", "created_by": { "gid": "u1", "name": "Ada" } },
+                { "gid": "st2", "text": "brand new", "resource_subtype": "comment_added", "created_at": "2026-11-24T10:02:00.000Z", "created_by": { "gid": "u1", "name": "Ada" } }
+            ]
+        })))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/events"))
+        .and(query_param("sync", "tok1"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": [{
+                "action": "added",
+                "resource": { "gid": "st2", "resource_type": "story" },
+                "parent": { "gid": "t1", "resource_type": "task" }
+            }],
+            "sync": "tok2",
+            "has_more": false
+        })))
+        .mount(&server)
+        .await;
+    // Mounted last on purpose: wiremock matches in mount order, so the
+    // sync-specific /events mock above must come before the catch-all 412.
+    mount_initial_sync_token(&server, "tok1").await;
+
+    let (mut engine, rx) = engine(&server);
+    bootstrap_into_project(&mut engine, &rx).await;
+
+    engine
+        .handle(CoreCommand::SelectTask {
+            requested_gid: "t1".into(),
+            task_gid: "t1".into(),
+        })
+        .await;
+    let opened = detail_stories(&collect(&rx)).expect("drawer payload");
+    assert_eq!(opened.len(), 1, "system stories are not comments");
+
+    engine.poll_once().await;
+    let refreshed = detail_stories(&collect(&rx)).expect("refreshed drawer payload");
+    assert_eq!(refreshed.len(), 2);
+    assert!(
+        refreshed
+            .iter()
+            .any(|story| story.text_md.contains("brand new")),
+        "the new comment must reach the drawer: {refreshed:?}"
     );
 }

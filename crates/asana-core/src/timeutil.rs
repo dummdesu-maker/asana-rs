@@ -36,14 +36,3 @@ pub fn is_overdue_at(
 
     false
 }
-
-/// Convenience wrapper using the current wall clock.
-pub fn is_overdue(completed: bool, due_on: Option<&str>, due_at: Option<&str>) -> bool {
-    is_overdue_at(
-        completed,
-        due_on,
-        due_at,
-        Utc::now(),
-        chrono::Local::now().date_naive(),
-    )
-}

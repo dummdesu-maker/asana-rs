@@ -195,6 +195,7 @@ fn toasts_and_mode_changes_are_applied(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn task_detail_event_opens_the_drawer(cx: &mut TestAppContext) {
     let (window, shell) = open_shell(cx, fake_core());
+    shell.update(cx, |view, _| view.request_task("t1".into()));
 
     apply(
         cx,
@@ -234,6 +235,52 @@ fn task_detail_event_opens_the_drawer(cx: &mut TestAppContext) {
         window.refresh();
     })
     .expect("render with drawer");
+}
+
+/// A detail response that arrives after the drawer closed must not reopen it.
+#[gpui_kit::test]
+fn a_late_detail_response_does_not_reopen_a_closed_drawer(cx: &mut TestAppContext) {
+    let (window, shell) = open_shell(cx, fake_core());
+    shell.update(cx, |view, _| view.request_task("t1".into()));
+    shell.update(cx, |view, cx| view.close_drawer(cx));
+    assert_eq!(
+        shell.update(cx, |view, _| view.selected_task().map(str::to_string)),
+        None
+    );
+
+    let detail = TaskDetail {
+        gid: "t1".into(),
+        name: "Ship it".into(),
+        completed: false,
+        notes_md: String::new(),
+        due_on: None,
+        due_at: None,
+        overdue: false,
+        parent_gid: None,
+        assignee: None,
+        projects: Vec::new(),
+        section_gid: None,
+        modified_at: None,
+        sync_pending: false,
+    };
+
+    apply(
+        cx,
+        window,
+        &shell,
+        CoreEvent::TaskDetailLoaded {
+            requested_gid: "t1".into(),
+            task: detail,
+            subtasks: Vec::new(),
+            stories: Vec::new(),
+        },
+    );
+
+    assert_eq!(
+        shell.update(cx, |view, _| view.selected_task().map(str::to_string)),
+        None,
+        "a stale response must not reopen the drawer"
+    );
 }
 
 #[gpui_kit::test]

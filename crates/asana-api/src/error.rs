@@ -73,14 +73,6 @@ pub enum ApiError {
 }
 
 impl ApiError {
-    /// Whether the operation is worth retrying by higher layers.
-    pub fn is_retryable(&self) -> bool {
-        matches!(
-            self,
-            ApiError::Transport(_) | ApiError::RateLimited { .. } | ApiError::Asana { .. }
-        )
-    }
-
     /// Whether the stored PAT must be discarded.
     pub fn clears_credentials(&self) -> bool {
         matches!(self, ApiError::Unauthorized)

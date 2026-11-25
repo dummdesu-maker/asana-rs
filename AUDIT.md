@@ -1,6 +1,10 @@
 # asana-rs — full audit
 
-Audited at `513f8c0` (working tree clean). Method: read every module end to end
+Audited at `513f8c0` (working tree clean). The first fix batch is recorded in
+[Fix log](#fix-log) at the end of this document; everything not listed there is
+still open.
+
+Method: read every module end to end
 (`asana-api`, `asana-core`, `asana-app`, tests, scripts, CI), cross-checked the
 vendored OAS, and re-ran the gates.
 
@@ -165,6 +169,38 @@ with no consumer:
 | 183 | "Move to section row of section buttons" | It is a `Select` dropdown |
 | 116 | Broken emphasis/backtick around "`18 ms" | Markdown typo |
 | 190 | Test named `updating_a_task_uses_put` | `updating_a_task_uses_put_and_only_sends_changed_fields` |
+
+---
+
+## Fix log
+
+### Batch 1 — correctness and dead code
+
+Each item below is fixed, with a regression test where the bug was behavioural.
+
+| Audit item | Fix |
+|------------|-----|
+| P0 section drop | `Db::task_item(gid, container_hint)` left-joins the membership, so `TaskUpdated` keeps `section_gid`/`position`. New test `task_item_resolves_the_section_of_the_requested_container` covers a multi-homed task, an unknown container and the no-hint case. |
+| P1 syncing leak | `refresh_container` folds a sections failure into the single result, so `SyncStateChanged { syncing: false }` is always emitted. |
+| P1 stale drawer | The engine records `selected_task`; `emit_task_updated` attaches a fresh `TaskDetail` for it, so title/notes/assignee saves update the drawer instead of leaving pre-mutation text. |
+| P2-1 pagination | `next_page.path` is used verbatim; a path that lacks `offset=` is repaired once instead of being trusted blindly. New test `uses_the_next_page_path_verbatim` asserts one `offset` and one `limit` parameter. |
+| P2-2 zombie drawer | `pending_detail` records the requested gid; a response for anything else is dropped, so closing the drawer first cannot reopen it. New test `a_late_detail_response_does_not_reopen_a_closed_drawer`. |
+| P2-3 status layout | The panes are a row inside a `v_flex`; the footer is a sibling below them, not a fourth column. |
+| P2-4 stale status | Only warning/error text lingers in the footer and a successful refresh clears it; info/success live in notifications. |
+| P2-5 story events | `classify` maps story events onto their task, and `poll_once` refetches that feed and re-emits `TaskDetailLoaded`. New test `a_story_event_refreshes_the_open_comment_feed`. |
+| P2-6 palette index | `TaskCreated`/`TaskUpdated`/`TaskDeleted`/`TempIdReplaced` and every `ViewTasksLoaded` maintain `search_index` incrementally. |
+| P2-7 temp id | `TempIdReplaced` re-keys the selection, drawer, subtasks and palette index. |
+| P2-8 comment feed | `Db::stories` keeps only `''`/`comment`/`comment_added`, so system activity no longer renders as an empty comment. |
+| P2-9 no-op writes | Saving an unchanged title closes the editor without a PUT. |
+| Dead code | Removed `ApiError::is_retryable`, `AuthError::Encoding`, `asana_core::VERSION`, `timeutil::is_overdue`, `record_pending_mutation`/`clear_pending_mutation`, `EchoRegistry::len`/`is_empty`. |
+| Test mock | `failed_toggle_rolls_back_and_reports_a_toast` now mocks `PUT`, so it exercises the real `400 -> InvalidRequest` rollback path again. |
+| Docs | README test counts (46), the two stale "still open" lists, the section-picker wording and the test name corrected. |
+
+### Still open
+
+- **P2 (latent/perf):** blocking core loop (audit item 15), refocus polling without the 60 s guard, no jitter, missing `idx_tasks_sync_pending`, `last_workspace_gid` never written, `apply_inverse` not restoring `notes`/`html_notes`, unverified `projects` on subtask creation, palette and `rebuild_rows` allocation churn, and `select_project` stamping a stale command with the newer `view_id` (item 20).
+- **P3 (spec gaps):** window title/size/icon, graceful shutdown, bench skipping network, workspace switcher, "+ Add Task" and `N`, `Resizable` drawer, `due_at` path, palette via `component::command`, overdue badge/assignee pill/subtask count, sync progress, generated types, `nucleo-matcher`, refetch-on-Init, `last_container_gid` key name, release-build CI job.
+- **Dead surface kept on purpose:** `DueUpdate::DateTime`, `SyncStateChanged.progress` and `SelectWorkspace` are unreachable *today* but are required by SPEC3, so they stay until the UI that consumes them lands.
 
 ## Suggested fix order
 

@@ -496,12 +496,28 @@ impl AsanaClient {
             items.extend(envelope.data);
 
             match envelope.next_page {
-                Some(next_page) if !next_page.offset.is_empty() => {
-                    let base = next_page.path.as_deref().unwrap_or(path);
-                    let separator = if base.contains('?') { '&' } else { '?' };
-                    next = Some(format!("{base}{separator}offset={}", next_page.offset));
+                Some(next_page) => {
+                    // Asana's `path` already carries the query parameters
+                    // (`limit` and `offset`), so appending an offset again would
+                    // send the parameter twice and confuse stricter servers.
+                    let target = match next_page.path.filter(|value| !value.is_empty()) {
+                        // Trust `path` as-is, but repair a truncated one: a path
+                        // without `offset` would otherwise re-fetch the same page.
+                        Some(mut path) => {
+                            if !path.contains("offset=") && !next_page.offset.is_empty() {
+                                let separator = if path.contains('?') { '&' } else { '?' };
+                                path.push_str(&format!("{separator}offset={}", next_page.offset));
+                            }
+                            path
+                        }
+                        None if !next_page.offset.is_empty() => {
+                            format!("{path}?limit={limit}&offset={}", next_page.offset)
+                        }
+                        None => return Ok(items),
+                    };
+                    next = Some(target);
                 }
-                _ => return Ok(items),
+                None => return Ok(items),
             }
         }
 

@@ -86,6 +86,9 @@ pub struct AppShell {
     palette_open: bool,
     palette_input: Option<Entity<InputState>>,
     selected_task: Option<String>,
+    /// The gid the drawer is waiting on, so a detail response that arrives after
+    /// the drawer closed cannot reopen it.
+    pending_detail: Option<String>,
     title_edit: Option<Entity<InputState>>,
     notes_edit: Option<Entity<TextareaState>>,
     date_picker: Option<Entity<DatePickerState>>,
@@ -166,6 +169,7 @@ impl AppShell {
             palette_open: false,
             palette_input: None,
             selected_task: None,
+            pending_detail: None,
             title_edit: None,
             notes_edit: None,
             date_picker: None,
@@ -243,7 +247,7 @@ impl AppShell {
         let _ = self.core.commands.send(command);
     }
 
-    fn apply(&mut self, event: CoreEvent, _cx: &mut Context<Self>) {
+    fn apply(&mut self, event: CoreEvent, cx: &mut Context<Self>) {
         match event {
             CoreEvent::AuthRequired { reason } => {
                 self.authenticated = false;
@@ -289,19 +293,31 @@ impl AppShell {
             }
             CoreEvent::ViewTasksLoaded {
                 view_id,
+                container_gid,
                 sections,
                 tasks,
                 from_cache,
-                ..
             } => {
                 if view_id < self.view_id {
                     return;
+                }
+                if self.active_container.as_deref() != Some(container_gid.as_str()) {
+                    self.active_container = Some(container_gid);
+                    // The drawer belongs to the container that was on screen;
+                    // keeping it open would show a task the list no longer has.
+                    self.close_drawer(cx);
                 }
                 self.view_id = view_id;
                 self.sections = sections;
                 self.tasks = tasks;
                 if !from_cache {
                     self.syncing = false;
+                    self.status = None;
+                }
+                let entries: Vec<SearchTaskEntry> =
+                    self.tasks.iter().map(Self::search_entry).collect();
+                for entry in entries {
+                    self.merge_search_entry(entry);
                 }
                 self.rebuild_rows();
             }
@@ -311,9 +327,11 @@ impl AppShell {
                 {
                     self.detail = Some(detail);
                 }
+                self.merge_search_entry(Self::search_entry(&task));
                 self.replace_task(task);
             }
             CoreEvent::TaskCreated { task, .. } => {
+                self.merge_search_entry(Self::search_entry(&task));
                 self.tasks.push(task);
                 self.rebuild_rows();
             }
@@ -323,10 +341,32 @@ impl AppShell {
                         task.gid = gid.clone();
                     }
                 }
+                for subtask in &mut self.subtasks {
+                    if subtask.gid == temp_gid {
+                        subtask.gid = gid.clone();
+                    }
+                }
+                if let Some(entry) = self
+                    .search_index
+                    .iter_mut()
+                    .find(|entry| entry.gid == temp_gid)
+                {
+                    entry.gid = gid.clone();
+                }
+                if self.selected_task.as_deref() == Some(temp_gid.as_str()) {
+                    self.selected_task = Some(gid.clone());
+                    self.pending_detail = Some(gid.clone());
+                }
+                if let Some(detail) = self.detail.as_mut()
+                    && detail.gid == temp_gid
+                {
+                    detail.gid = gid.clone();
+                }
                 self.rebuild_rows();
             }
             CoreEvent::TaskDeleted { task_gid } => {
                 self.tasks.retain(|task| task.gid != task_gid);
+                self.search_index.retain(|entry| entry.gid != task_gid);
                 self.rebuild_rows();
             }
             CoreEvent::TaskDetailLoaded {
@@ -335,16 +375,23 @@ impl AppShell {
                 subtasks,
                 stories,
             } => {
-                if self.selected_task.as_deref() == Some(requested_gid.as_str())
-                    || self.selected_task.is_none()
+                if self.pending_detail.as_deref() != Some(requested_gid.as_str())
+                    && self.selected_task.as_deref() != Some(requested_gid.as_str())
                 {
-                    self.selected_task = Some(requested_gid);
+                    return;
+                }
+                // A refresh of the task already on screen (a new comment) must
+                // not throw away an edit in progress.
+                let switching = self.selected_task.as_deref() != Some(requested_gid.as_str());
+                self.selected_task = Some(requested_gid.clone());
+                self.pending_detail = Some(requested_gid);
+                if switching {
                     self.title_edit = None;
                     self.notes_edit = None;
-                    self.detail = Some(task);
-                    self.subtasks = subtasks;
-                    self.stories = stories;
                 }
+                self.detail = Some(task);
+                self.subtasks = subtasks;
+                self.stories = stories;
             }
             CoreEvent::StoryAdded {
                 task_gid, story, ..
@@ -374,6 +421,28 @@ impl AppShell {
             self.tasks.push(task);
         }
         self.rebuild_rows();
+    }
+
+    /// Palette entry for a list row (the index is kept incrementally, per
+    /// SPEC3 section 4.3, so the palette does not go stale between snapshots).
+    fn search_entry(task: &TaskListItem) -> SearchTaskEntry {
+        SearchTaskEntry {
+            gid: task.gid.clone(),
+            name: task.name.clone(),
+            project_name: None,
+            completed: task.completed,
+        }
+    }
+
+    fn merge_search_entry(&mut self, entry: SearchTaskEntry) {
+        match self
+            .search_index
+            .iter_mut()
+            .find(|item| item.gid == entry.gid)
+        {
+            Some(existing) => *existing = entry,
+            None => self.search_index.push(entry),
+        }
     }
 
     fn rebuild_rows(&mut self) {
@@ -456,25 +525,38 @@ impl AppShell {
     // ---------------------------------------------------------------- drawer
 
     fn open_task(&mut self, task_gid: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.request_task(task_gid);
+        self.date_picker = None;
+        self._date_subscription = None;
+        self.rebuild_pickers(window, cx);
+        cx.notify();
+    }
+
+    /// Selects a task and asks the core for its detail.
+    ///
+    /// Split from [`Self::open_task`] because the pickers need a `Window`;
+    /// tests drive this exact path.
+    #[doc(hidden)]
+    pub fn request_task(&mut self, task_gid: String) {
         self.selected_task = Some(task_gid.clone());
+        self.pending_detail = Some(task_gid.clone());
         self.title_edit = None;
         self.notes_edit = None;
         self.detail = None;
         self.subtasks.clear();
         self.stories.clear();
-        self.date_picker = None;
-        self._date_subscription = None;
         self.pickers_preselected = false;
         self.send(CoreCommand::SelectTask {
             requested_gid: task_gid.clone(),
             task_gid,
         });
-        self.rebuild_pickers(window, cx);
-        cx.notify();
     }
 
-    fn close_drawer(&mut self, cx: &mut Context<Self>) {
+    /// Closes the drawer and forgets the in-flight detail request.
+    #[doc(hidden)]
+    pub fn close_drawer(&mut self, cx: &mut Context<Self>) {
         self.selected_task = None;
+        self.pending_detail = None;
         self.detail = None;
         self.title_edit = None;
         self.notes_edit = None;
@@ -482,6 +564,8 @@ impl AppShell {
         self.section_select = None;
         self._assignee_subscription = None;
         self._section_subscription = None;
+        self.date_picker = None;
+        self._date_subscription = None;
         cx.notify();
     }
 
@@ -623,6 +707,16 @@ impl AppShell {
         };
         let name = input.read(cx).value().to_string();
         if name.trim().is_empty() {
+            return;
+        }
+        // Nothing changed: a PUT here would only churn the echo registry.
+        if self
+            .detail
+            .as_ref()
+            .is_some_and(|detail| detail.name == name)
+        {
+            self.title_edit = None;
+            cx.notify();
             return;
         }
         self.send(CoreCommand::UpdateTask {
@@ -1374,14 +1468,29 @@ impl AppShell {
             .into_any_element()
     }
 
-    fn render_status(&self) -> AnyElement {
-        match &self.status {
-            Some((level, message)) => h_flex()
-                .p_2()
-                .child(Label::new(format!("{level:?}: {message}")))
-                .into_any_element(),
-            None => div().into_any_element(),
+    /// Bottom strip: sync state plus the last actionable failure.
+    ///
+    /// Informational toasts already surface as notifications, so only warnings
+    /// and errors linger here, and a successful refresh clears them.
+    fn render_footer(&self, cx: &mut Context<Self>) -> AnyElement {
+        let sync = if self.syncing {
+            "Syncing..."
+        } else {
+            "Up to date"
+        };
+        let mut row = h_flex()
+            .p_2()
+            .gap_3()
+            .items_center()
+            .border_t_1()
+            .border_color(cx.theme().border)
+            .child(Label::new(sync));
+        if let Some((level, message)) = &self.status
+            && matches!(level, ToastLevel::Warning | ToastLevel::Error)
+        {
+            row = row.child(Label::new(message.clone()));
         }
+        row.into_any_element()
     }
 }
 
@@ -1410,13 +1519,13 @@ impl Render for AppShell {
             self.render_main(cx)
         };
         let drawer = self.render_drawer(window, cx);
-        let status = self.render_status();
+        let footer = self.render_footer(cx);
 
         let border = cx.theme().border;
-        let mut root = div()
-            .size_full()
-            .flex()
-            .bg(cx.theme().background)
+        // The panes form a row; the footer is a sibling *below* them, not a
+        // fourth column.
+        let main = h_flex()
+            .flex_1()
             .child(
                 div()
                     .w(px(260.0))
@@ -1426,8 +1535,13 @@ impl Render for AppShell {
                     .child(sidebar),
             )
             .child(div().flex_1().h_full().child(body))
-            .children(drawer)
-            .child(status);
+            .children(drawer);
+
+        let mut root = v_flex()
+            .size_full()
+            .bg(cx.theme().background)
+            .child(main)
+            .child(footer);
 
         root = root.on_action(cx.listener(|this, _: &TogglePalette, window, cx| {
             if this.palette_open {

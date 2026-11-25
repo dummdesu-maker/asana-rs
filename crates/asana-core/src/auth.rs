@@ -51,8 +51,6 @@ impl From<&str> for SecretString {
 pub enum AuthError {
     #[error("the operating system credential store failed: {0}")]
     Platform(String),
-    #[error("the stored credential is not valid UTF-8")]
-    Encoding,
 }
 
 /// Persistence for the Personal Access Token.

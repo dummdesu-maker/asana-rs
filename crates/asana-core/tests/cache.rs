@@ -57,8 +57,42 @@ fn multi_homed_task_keeps_one_membership_per_project() {
     assert!(db.task_list("p1").expect("p1 tasks").is_empty());
     assert_eq!(db.task_list("p2").expect("p2 tasks").len(), 1);
     assert!(
-        db.task_item("t1").expect("task").is_some(),
+        db.task_item("t1", None).expect("task").is_some(),
         "task row survives"
+    );
+}
+
+/// A task write must not silently detach the row from its section: the engine
+/// re-emits `TaskUpdated` from `task_item`, and the UI would drop the row into
+/// the "no section" bucket on every toggle.
+#[test]
+fn task_item_resolves_the_section_of_the_requested_container() {
+    let mut db = Db::open_in_memory().expect("db");
+    db.upsert_task(&multi_homed()).expect("upsert");
+
+    let in_p1 = db.task_item("t1", Some("p1")).expect("task").expect("row");
+    let in_p2 = db.task_item("t1", Some("p2")).expect("task").expect("row");
+    assert_eq!(in_p1.section_gid.as_deref(), Some("s1"));
+    assert_eq!(in_p2.section_gid.as_deref(), Some("s2"));
+    assert_eq!(in_p1.assignee_name.as_deref(), Some("Ada"));
+    assert_eq!(in_p1.num_subtasks, 2);
+
+    assert_eq!(
+        db.task_item("t1", None)
+            .expect("task")
+            .expect("row")
+            .section_gid,
+        None,
+        "without a container hint there is no single correct section"
+    );
+
+    // A container the task is not in must not borrow another project's section.
+    assert_eq!(
+        db.task_item("t1", Some("p9"))
+            .expect("task")
+            .expect("row")
+            .section_gid,
+        None
     );
 }
 
@@ -148,7 +182,7 @@ fn pending_rows_are_restored_from_the_authoritative_payload() {
     db.restore_from_raw_json(gid, raw.as_deref().expect("raw payload"))
         .expect("restore");
 
-    let item = db.task_item("t1").expect("task").expect("row");
+    let item = db.task_item("t1", None).expect("task").expect("row");
     assert_eq!(item.name, "Shared task");
     assert!(!item.completed);
     assert!(!item.sync_pending);
@@ -166,7 +200,7 @@ fn deleting_a_task_removes_memberships_and_stories() {
     db.upsert_story(&story, "t1").expect("story");
 
     db.delete_task("t1").expect("delete");
-    assert!(db.task_item("t1").expect("task").is_none());
+    assert!(db.task_item("t1", None).expect("task").is_none());
     assert!(db.task_list("p1").expect("p1").is_empty());
     assert!(db.stories("t1").expect("stories").is_empty());
 }
@@ -265,7 +299,9 @@ fn delta_classification_handles_every_action() {
         { "action": "removed", "resource": { "gid": "t3", "resource_type": "task" }, "parent": { "gid": "p1" } },
         { "action": "removed", "resource": { "gid": "t4", "resource_type": "task" }, "parent": { "gid": "p2" } },
         { "action": "undeleted", "resource": { "gid": "t5", "resource_type": "task" } },
-        { "action": "added", "resource": { "gid": "s1", "resource_type": "section" } }
+        { "action": "added", "resource": { "gid": "s1", "resource_type": "section" } },
+        { "action": "added", "resource": { "gid": "st1", "resource_type": "story" }, "parent": { "gid": "t2" } },
+        { "action": "changed", "resource": { "gid": "st2", "resource_type": "story" }, "parent": { "gid": "t2" } }
     ]))
     .expect("events");
 
@@ -278,6 +314,11 @@ fn delta_classification_handles_every_action() {
         "only the watched container"
     );
     assert_eq!(delta.undeleted, vec!["t5".to_string()]);
+    assert_eq!(
+        delta.story_tasks,
+        vec!["t2".to_string()],
+        "story events deduplicate onto their task"
+    );
     assert!(delta.section_changed);
     assert!(needs_full_refresh(&delta));
     assert_eq!(

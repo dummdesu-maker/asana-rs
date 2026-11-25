@@ -75,7 +75,7 @@ Behaviour worth knowing:
 - Delta sync drains `has_more` up to ten pages per tick, applies `deleted` / `removed` / `undeleted` tombstones, refetches up to 20 tasks individually and falls back to a full container refresh beyond that.
 - My Tasks (user task lists) are not event-capable, so that view re-fetches every tick instead of calling `/events`.
 
-Testing: 31 tests total (14 transport, 12 cache/optimistic/sync, 5 engine) run without a keychain or network.
+Testing: 46 tests total (16 transport, 13 cache/optimistic/sync, 6 engine, 7 shell, 4 palette ranking) run without a keychain or network.
 
 ```rust
 let handle = asana_core::spawn(config, Arc::new(KeyringTokenStore::new()))?;
@@ -88,7 +88,7 @@ while let Ok(event) = handle.events.recv().await { /* apply to the UI */ }
 - `main.rs` boots the core thread, initializes GPUI Kit and opens the window.
 - `AppShell` pumps `CoreEvent`s on a GPUI task, filters stale selections by `view_id`, and renders three states: auth gate (PAT input + Connect), sidebar (workspace, My Tasks, projects) and a section-grouped task list with completion checkboxes.
 - `gpui-kit =0.11.0` compiles and links on this machine under the GNU toolchain; first build takes several minutes.
-- Still open for the M3 gate: `VirtualList` virtualization, `#[gpui_kit::test]` UI tests (stale `view_id` drop, auth transition) and the `--bench-startup` measurement.
+- Virtualization (`v_virtual_list`), `#[gpui_kit::test]` UI state tests and `--bench-startup` all landed; the startup budget itself is still open (see below).
 
 
 ### Startup benchmark
@@ -111,7 +111,7 @@ Where the 589 ms goes (instrumented run):
 | window opened | 571.5 ms |
 | first painted task list | 589.3 ms |
 
-**The < 100 ms startup target in SPEC3 is not met on this machine, and the time is not ours.** About 546 ms is GPUI/Windows platform work (127 ms platform init, 419 ms window + DirectX 11 device creation); the application's own contributions are `9 ms tracing, `6 ms core thread, `10 ms GPUI Kit init, and `18 ms from window-open to the first painted list including the cache read of 836 tasks.
+**The < 100 ms startup target in SPEC3 is not met on this machine, and the time is not ours.** About 546 ms is GPUI/Windows platform work (127 ms platform init, 419 ms window + DirectX 11 device creation); the application's own contributions are 9 ms tracing, 6 ms core thread, 10 ms GPUI Kit init, and 18 ms from window-open to the first painted list including the cache read of 836 tasks.
 
 Options for the performance pass: measure "window visible -> first task paint" instead (currently `18 ms), try the `gpui-fast` feature of `gpui-kit`, or relax the budget in SPEC3. Memory is within budget at **65.1 MiB** (limit 80 MB).
 
@@ -126,7 +126,7 @@ Notes:
 
 - **Detail drawer**: opens on a task click, shows the title with inline edit (Input prefilled via `InputState::set_value`), completion toggle, Markdown description via `TextView::markdown` with a Textarea edit mode, subtasks with per-row completion toggles plus quick add, and a comment feed with composer. All actions go through `CoreCommand`, so they are optimistic and roll back like every other mutation.
 - **Command palette**: `Search` opens it, fuzzy-ranks cached tasks via `crates/asana-app/src/search.rs` (subsequence scoring with prefix/word-start weighting, unit-tested) and selects a task on click.
-- Still open for the M4 gate: `DatePicker` for `due_on`, assignee and section `Select` controls, and the `Cmd/Ctrl+K` key binding (currently a toolbar button).
+- `DatePicker` for `due_on`, the assignee and section `Select` controls and the `Cmd/Ctrl+K` binding landed. Still open from this milestone: a due-*time* (`due_at`) path, and the palette still uses a plain `Input` rather than `component::command`.
 
 
 ### Validating the drawer by hand
@@ -180,14 +180,14 @@ A rejected PAT logs `asana request failed error=Asana rejected the personal acce
 ### Milestone 5 notes
 
 - **Board view**: List/Board buttons in the header switch the center pane; the choice is persisted (`CoreCommand::SaveViewMode`). Board mode renders one horizontally scrolling column per section plus a *No section* column, with cards showing title, due date, assignee and a completion checkbox; clicking a card opens the drawer.
-- **Moving cards**: the drawer has a *Move to section* row of section buttons driving `CoreCommand::MoveTaskToSection`. SPEC3 allows the section picker as the acceptance criterion; drag-and-drop is deliberately not implemented yet (GPUI's drag/drop API needs its own verification pass).
+- **Moving cards**: the drawer has a *Section* `Select` driving `CoreCommand::MoveTaskToSection`. SPEC3 allows the section picker as the acceptance criterion; drag-and-drop is deliberately not implemented yet (GPUI's drag/drop API needs its own verification pass).
 - **Notifications**: core toasts now surface both in the status strip and through `window.push_notification` so GPUI Kit renders them above the view.
 - **Focus pause**: an activation observer sends `CoreCommand::SetWindowFocused`, so delta polling pauses while the window is unfocused and resumes on return.
 - **Shortcuts**: `Ctrl/Cmd+K` palette, `Esc` closes palette/drawer. The `N` quick-add shortcut is still open.
 
 ### Asana write methods
 
-Asana routes task updates on `PUT /tasks/{task_gid}`; there is **no** `PATCH` route and Asana answers `404 No matching route for request` if you try. Every other write the client makes is a `POST` (`/tasks`, `/tasks/{gid}/subtasks`, `/tasks/{gid}/stories`, `/tasks/{gid}/addProject`, `/sections/{sid}/addTask`). Verified against the vendored OAS; `updating_a_task_uses_put` pins the method in a test.
+Asana routes task updates on `PUT /tasks/{task_gid}`; there is **no** `PATCH` route and Asana answers `404 No matching route for request` if you try. Every other write the client makes is a `POST` (`/tasks`, `/tasks/{gid}/subtasks`, `/tasks/{gid}/stories`, `/tasks/{gid}/addProject`, `/sections/{sid}/addTask`). Verified against the vendored OAS; `updating_a_task_uses_put_and_only_sends_changed_fields` pins the method in a test.
 
 ## Commands
 

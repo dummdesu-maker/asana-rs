@@ -178,14 +178,4 @@ impl EchoRegistry {
         self.stamps
             .retain(|_, stamp| stamp.container_gid != container_gid);
     }
-
-    /// Number of tracked stamps (diagnostics/tests).
-    pub fn len(&self) -> usize {
-        self.stamps.len()
-    }
-
-    /// Whether no stamps are tracked.
-    pub fn is_empty(&self) -> bool {
-        self.stamps.is_empty()
-    }
 }

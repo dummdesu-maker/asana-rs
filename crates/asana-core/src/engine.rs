@@ -106,6 +106,9 @@ pub struct Engine {
     queue: OptimisticQueue,
     echo: EchoRegistry,
     last_synced_at: Option<i64>,
+    /// Task whose drawer the UI has open, so mutations can carry a fresh
+    /// `TaskDetail` back instead of leaving the drawer on stale values.
+    selected_task: Option<String>,
 }
 
 impl Engine {
@@ -130,6 +133,7 @@ impl Engine {
             queue: OptimisticQueue::new(),
             echo: EchoRegistry::new(),
             last_synced_at: None,
+            selected_task: None,
         }
     }
 
@@ -506,6 +510,7 @@ impl Engine {
 
     async fn select_project(&mut self, view_id: ViewId, project_gid: String) {
         self.view_id = self.view_id.max(view_id);
+        self.selected_task = None;
         self.container = Some(Container::Project {
             gid: project_gid.clone(),
         });
@@ -524,6 +529,7 @@ impl Engine {
 
     async fn select_my_tasks(&mut self, view_id: ViewId, workspace_gid: String) {
         self.view_id = self.view_id.max(view_id);
+        self.selected_task = None;
         self.workspace_gid = Some(workspace_gid.clone());
 
         let client = match self.client().await {
@@ -580,6 +586,7 @@ impl Engine {
     }
 
     async fn select_task(&mut self, requested_gid: String, task_gid: String) {
+        self.selected_task = Some(task_gid.clone());
         let container_gid = self.container.as_ref().map(|c| c.gid().to_string());
 
         let cached_detail = self
@@ -651,7 +658,7 @@ impl Engine {
     // ------------------------------------------------------------ mutations
 
     fn snapshot_inverse(&self, task_gid: &str) -> Option<InverseOp> {
-        let item = self.db.task_item(task_gid).ok().flatten()?;
+        let item = self.db.task_item(task_gid, None).ok().flatten()?;
         let detail = self.db.task_detail(task_gid, None).ok().flatten();
         Some(InverseOp::RestoreTask {
             gid: task_gid.to_string(),
@@ -672,8 +679,19 @@ impl Engine {
     }
 
     fn emit_task_updated(&self, task_gid: &str) {
-        if let Ok(Some(task)) = self.db.task_item(task_gid) {
-            self.emit(CoreEvent::TaskUpdated { task, detail: None });
+        let container = self.container_gid();
+        if let Ok(Some(task)) = self.db.task_item(task_gid, container.as_deref()) {
+            // The drawer renders from `TaskDetail`; without this it would keep
+            // showing pre-mutation values until the task was reopened.
+            let detail = if self.selected_task.as_deref() == Some(task_gid) {
+                self.db
+                    .task_detail(task_gid, container.as_deref())
+                    .ok()
+                    .flatten()
+            } else {
+                None
+            };
+            self.emit(CoreEvent::TaskUpdated { task, detail });
         }
     }
 
@@ -681,6 +699,23 @@ impl Engine {
         self.container
             .as_ref()
             .map(|container| container.gid().to_string())
+    }
+
+    /// Re-emits the whole drawer payload (task, subtasks and comments).
+    ///
+    /// Comment changes have no dedicated event, so the feed is refreshed by
+    /// resending the detail the drawer already knows how to apply.
+    fn emit_selected_detail(&self, task_gid: &str) {
+        let container = self.container_gid();
+        let Ok(Some(task)) = self.db.task_detail(task_gid, container.as_deref()) else {
+            return;
+        };
+        self.emit(CoreEvent::TaskDetailLoaded {
+            requested_gid: task_gid.to_string(),
+            task,
+            subtasks: self.db.subtasks(task_gid).unwrap_or_default(),
+            stories: self.db.stories(task_gid).unwrap_or_default(),
+        });
     }
 
     fn settle(&mut self, op_id: u64, task_gid: &str, server: &asana_api::Task) {
@@ -883,7 +918,7 @@ impl Engine {
             return;
         }
 
-        if let Ok(Some(task)) = self.db.task_item(&temp_gid) {
+        if let Ok(Some(task)) = self.db.task_item(&temp_gid, container_gid.as_deref()) {
             self.emit(CoreEvent::TaskCreated {
                 container_gid: container_gid.clone(),
                 temp_gid: Some(temp_gid.clone()),
@@ -1102,17 +1137,16 @@ impl Engine {
                         if let Err(err) = self.db.replace_sections(gid, &sections) {
                             self.toast(ToastLevel::Error, format!("cache write failed: {err}"));
                         }
+                        client.project_tasks(gid).await.map(|tasks| {
+                            if let Err(err) = self.db.replace_container_tasks(gid, &tasks) {
+                                self.toast(ToastLevel::Error, format!("cache write failed: {err}"));
+                            }
+                        })
                     }
-                    Err(error) => {
-                        self.handle_api_error(&error, "could not list sections");
-                        return;
-                    }
+                    // No early return: `syncing` is reset once, below, or the
+                    // sidebar would claim "Syncing..." forever.
+                    Err(error) => Err(error),
                 }
-                client.project_tasks(gid).await.map(|tasks| {
-                    if let Err(err) = self.db.replace_container_tasks(gid, &tasks) {
-                        self.toast(ToastLevel::Error, format!("cache write failed: {err}"));
-                    }
-                })
             }
             Container::UserTaskList { gid } => {
                 client.user_task_list_tasks(gid).await.map(|tasks| {
@@ -1137,7 +1171,14 @@ impl Engine {
                     self.establish_sync_token(&client, gid).await;
                 }
             }
-            Err(error) => self.handle_api_error(&error, "could not refresh the view"),
+            Err(error) => {
+                let context = if matches!(container, Container::Project { .. }) {
+                    "could not refresh the view"
+                } else {
+                    "could not refresh My Tasks"
+                };
+                self.handle_api_error(&error, context);
+            }
         }
 
         self.emit(CoreEvent::SyncStateChanged {
@@ -1241,8 +1282,9 @@ impl Engine {
             }
         }
 
-        let delta = classify(&events, &project_gid);
-        if delta.is_empty() {
+        let mut delta = classify(&events, &project_gid);
+        let story_tasks = std::mem::take(&mut delta.story_tasks);
+        if delta.is_empty() && story_tasks.is_empty() {
             self.emit(CoreEvent::SyncStateChanged {
                 syncing: false,
                 last_synced_at: self.last_synced_at,
@@ -1263,6 +1305,24 @@ impl Engine {
         for task_gid in &delta.removed {
             if let Err(err) = self.db.delete_membership(task_gid, &project_gid) {
                 tracing::warn!(error = %err, "could not drop a membership");
+            }
+        }
+
+        // Comments are only reachable through their task, so refresh the feed and
+        // let the open drawer pick the result up.
+        for task_gid in &story_tasks {
+            match client.stories(task_gid).await {
+                Ok(stories) => {
+                    for story in &stories {
+                        if let Err(err) = self.db.upsert_story(story, task_gid) {
+                            tracing::warn!(error = %err, "could not cache a story");
+                        }
+                    }
+                    if self.selected_task.as_deref() == Some(task_gid.as_str()) {
+                        self.emit_selected_detail(task_gid);
+                    }
+                }
+                Err(error) => self.handle_api_error(&error, "could not refresh the comments"),
             }
         }
 
