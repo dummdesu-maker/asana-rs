@@ -11,8 +11,9 @@ use asana_core::{
     CoreCommand, CoreEvent, CoreHandle, DueUpdate, ProjectSummary, SearchTaskEntry, SectionSummary,
     StoryItem, TaskDetail, TaskListItem, ToastLevel, UserSummary, ViewMode, WorkspaceSummary,
 };
+use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    ActiveTheme as _,
+    ActiveTheme as _, Icon,
     button::{Button, ButtonVariants as _},
     checkbox::Checkbox,
     date_picker::{DatePicker, DatePickerEvent, DatePickerState, DateTime as PickerDateTime},
@@ -469,8 +470,8 @@ impl AppShell {
                 .map(|row| Size {
                     width: px(1200.),
                     height: match row {
-                        Row::Section { .. } => px(34.),
-                        Row::Task(_) => px(30.),
+                        Row::Section { .. } => px(36.),
+                        Row::Task(_) => px(40.),
                     },
                 })
                 .collect(),
@@ -833,33 +834,42 @@ impl AppShell {
 
     fn render_palette(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let results = self.palette_results(cx);
-        let mut column = v_flex()
-            .size_full()
-            .p_4()
-            .gap_2()
-            .bg(cx.theme().background)
-            .child(Label::new("Command palette"))
-            .child(
-                Button::new("close-palette")
-                    .label("Close")
-                    .on_click(cx.listener(|this, _, _, cx| this.close_palette(cx))),
-            );
+        let muted = cx.theme().muted_foreground;
+        let border = cx.theme().border;
+        let popover = cx.theme().popover;
 
-        if let Some(input) = self.palette_input.clone() {
-            column = column.child(Input::new(&input));
-        }
-
+        let mut list = v_flex().w_full().gap_1();
         if results.is_empty() {
-            column = column.child(Label::new("No matching tasks"));
+            list = list.child(
+                h_flex()
+                    .py_8()
+                    .justify_center()
+                    .child(Label::new("No matching tasks").text_sm().text_color(muted)),
+            );
         }
-
         for entry in results {
             let gid = entry.gid.clone();
-            column = column.child(
-                div()
+            let icon = if entry.completed {
+                IconName::CircleCheckBig
+            } else {
+                IconName::CircleDashed
+            };
+            list = list.child(
+                h_flex()
                     .id(ElementId::Name(format!("palette-{}", entry.gid).into()))
-                    .p_2()
-                    .child(Label::new(entry.name))
+                    .px_3()
+                    .py_2()
+                    .gap_3()
+                    .items_center()
+                    .rounded_md()
+                    .child(Icon::new(icon).w(px(14.)).h(px(14.)).text_color(muted))
+                    .child(Label::new(entry.name).text_sm().flex_1().truncate())
+                    .children(entry.project_name.map(|name| {
+                        Label::new(name)
+                            .text_xs()
+                            .text_color(muted)
+                            .into_any_element()
+                    }))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.close_palette(cx);
                         this.open_task(gid.clone(), window, cx);
@@ -867,12 +877,55 @@ impl AppShell {
             );
         }
 
-        column.into_any_element()
+        let mut head = h_flex().gap_2().items_center();
+        if let Some(input) = self.palette_input.clone() {
+            head = head
+                .child(
+                    Icon::new(IconName::Search)
+                        .w(px(15.))
+                        .h(px(15.))
+                        .text_color(muted),
+                )
+                .child(div().flex_1().child(Input::new(&input)));
+        }
+        head = head.child(
+            Button::new("close-palette")
+                .icon(IconName::X)
+                .compact()
+                .tooltip("Close")
+                .on_click(cx.listener(|this, _, _, cx| this.close_palette(cx))),
+        );
+
+        let panel = v_flex()
+            .w(px(560.))
+            .max_h(px(460.))
+            .gap_3()
+            .p_3()
+            .rounded_lg()
+            .border_1()
+            .border_color(border)
+            .bg(popover)
+            .child(head)
+            .child(div().h(px(1.)).bg(border))
+            .child(div().flex_1().overflow_y_scrollbar().child(list));
+
+        div()
+            .size_full()
+            .flex()
+            .justify_center()
+            .items_start()
+            .pt(px(72.))
+            .bg(cx.theme().background)
+            .child(panel)
+            .into_any_element()
     }
 
-    // --------------------------------------------------------------- drawer
-
-    fn render_drawer(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn render_drawer(
+        &mut self,
+        window: &mut Window,
+        layout: &Layout,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let detail = self.detail.clone()?;
 
         if !self.pickers_preselected {
@@ -926,70 +979,134 @@ impl AppShell {
             .clone()
             .unwrap_or_else(|| detail.gid.clone());
 
+        let muted = cx.theme().muted_foreground;
+        let border = cx.theme().border;
+        let popover = cx.theme().popover;
+        let muted_bg = cx.theme().muted;
+        let danger = cx.theme().danger;
+        let fg_dim = cx.theme().secondary_foreground;
+
         let header = h_flex()
-            .gap_2()
             .items_center()
-            .child(Label::new("Task"))
+            .gap_2()
+            .pb_3()
+            .border_b_1()
+            .border_color(border)
+            .child(
+                Icon::new(IconName::SquareCheckBig)
+                    .w(px(15.))
+                    .h(px(15.))
+                    .text_color(muted),
+            )
+            .child(
+                Label::new("Task details")
+                    .text_xs()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(muted),
+            )
+            .child(div().flex_1())
             .child(
                 Button::new("close-drawer")
-                    .label("Close")
+                    .icon(IconName::X)
+                    .compact()
+                    .tooltip("Close")
                     .on_click(cx.listener(|this, _, _, cx| this.close_drawer(cx))),
             );
 
-        let title_area =
-            match self.title_edit.clone() {
-                Some(input) => h_flex()
-                    .gap_2()
-                    .items_center()
-                    .child(div().flex_1().child(Input::new(&input)))
-                    .child(
-                        Button::new("save-title")
-                            .label("Save")
-                            .on_click(cx.listener(|this, _, _, cx| this.save_title(cx))),
-                    )
-                    .into_any_element(),
-                None => h_flex()
-                    .gap_2()
-                    .items_center()
-                    .child(Label::new(detail.name.clone()))
-                    .child(Button::new("edit-title").label("Edit").on_click(
-                        cx.listener(|this, _, window, cx| this.begin_title_edit(window, cx)),
-                    ))
-                    .into_any_element(),
-            };
+        let title_area = match self.title_edit.clone() {
+            Some(input) => h_flex()
+                .gap_2()
+                .items_start()
+                .child(div().flex_1().child(Input::new(&input)))
+                .child(
+                    Button::new("save-title")
+                        .label("Save")
+                        .primary()
+                        .on_click(cx.listener(|this, _, _, cx| this.save_title(cx))),
+                )
+                .into_any_element(),
+            None => h_flex()
+                .gap_2()
+                .items_start()
+                .child(
+                    div().flex_1().min_w(px(0.)).child(
+                        Label::new(detail.name.clone())
+                            .text_lg()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .truncate(),
+                    ),
+                )
+                .child(
+                    Button::new("edit-title")
+                        .icon(IconName::SquarePen)
+                        .compact()
+                        .tooltip("Edit title")
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.begin_title_edit(window, cx)),
+                        ),
+                )
+                .into_any_element(),
+        };
 
-        let completion = Checkbox::new("drawer-complete")
-            .checked(detail.completed)
-            .label("Completed")
-            .on_change(cx.listener({
-                let task_gid = task_gid.clone();
-                move |this, checked, _, _| {
-                    this.send(CoreCommand::ToggleTaskComplete {
-                        task_gid: task_gid.clone(),
-                        completed: *checked,
-                    });
-                }
-            }));
+        let completion = h_flex()
+            .items_center()
+            .gap_2()
+            .py_1()
+            .child(
+                Checkbox::new("drawer-complete")
+                    .checked(detail.completed)
+                    .on_change(cx.listener({
+                        let task_gid = task_gid.clone();
+                        move |this, checked, _, _| {
+                            this.send(CoreCommand::ToggleTaskComplete {
+                                task_gid: task_gid.clone(),
+                                completed: *checked,
+                            });
+                        }
+                    })),
+            )
+            .child(
+                Label::new(if detail.completed {
+                    "Completed"
+                } else {
+                    "Mark complete"
+                })
+                .text_sm()
+                .text_color(muted),
+            )
+            .into_any_element();
 
-        let notes_area =
-            match self.notes_edit.clone() {
-                Some(input) => v_flex()
-                    .gap_1()
-                    .child(Textarea::new(&input))
-                    .child(
-                        Button::new("save-notes")
-                            .label("Save notes")
-                            .on_click(cx.listener(|this, _, _, cx| this.save_notes(cx))),
-                    )
-                    .into_any_element(),
-                None => v_flex()
-                    .gap_1()
-                    .child(TextView::markdown("notes", detail.notes_md.clone()))
-                    .child(Button::new("edit-notes").label("Edit notes").on_click(
-                        cx.listener(|this, _, window, cx| this.begin_notes_edit(window, cx)),
-                    ))
-                    .into_any_element(),
-            };
+        let notes_area = match self.notes_edit.clone() {
+            Some(input) => v_flex()
+                .gap_2()
+                .child(Textarea::new(&input))
+                .child(
+                    Button::new("save-notes")
+                        .label("Save notes")
+                        .primary()
+                        .on_click(cx.listener(|this, _, _, cx| this.save_notes(cx))),
+                )
+                .into_any_element(),
+            None => v_flex()
+                .gap_2()
+                .child(
+                    div()
+                        .p_2()
+                        .rounded_md()
+                        .bg(muted_bg)
+                        .child(TextView::markdown("notes", detail.notes_md.clone())),
+                )
+                .child(
+                    Button::new("edit-notes")
+                        .icon(IconName::SquarePen)
+                        .label("Edit")
+                        .compact()
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.begin_notes_edit(window, cx)),
+                        ),
+                )
+                .into_any_element(),
+        };
 
         let subtask_rows: Vec<AnyElement> = self
             .subtasks
@@ -1000,6 +1117,7 @@ impl AppShell {
                 h_flex()
                     .id(ElementId::Name(format!("subtask-{}", subtask.gid).into()))
                     .gap_2()
+                    .py_1()
                     .items_center()
                     .child(
                         Checkbox::new(ElementId::Name(
@@ -1015,7 +1133,12 @@ impl AppShell {
                             },
                         )),
                     )
-                    .child(Label::new(subtask.name.clone()))
+                    .child(
+                        Label::new(subtask.name.clone())
+                            .text_sm()
+                            .flex_1()
+                            .truncate(),
+                    )
                     .into_any_element()
             })
             .collect();
@@ -1025,72 +1148,153 @@ impl AppShell {
             .iter()
             .map(|story| {
                 let author = story.created_by_name.clone().unwrap_or_default();
-                v_flex()
+                h_flex()
                     .id(ElementId::Name(format!("story-{}", story.gid).into()))
-                    .gap_1()
-                    .child(Label::new(author))
-                    .child(TextView::markdown(
-                        format!("story-text-{}", story.gid),
-                        story.text_md.clone(),
-                    ))
+                    .gap_2()
+                    .items_start()
+                    .py_1()
+                    .child(avatar(&author, 22., muted_bg, fg_dim))
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .gap_1()
+                            .child(Label::new(author).text_xs().text_color(muted))
+                            .child(TextView::markdown(
+                                format!("story-text-{}", story.gid),
+                                story.text_md.clone(),
+                            )),
+                    )
                     .into_any_element()
             })
             .collect();
 
+        let due_control = h_flex()
+            .gap_2()
+            .items_center()
+            .child(
+                Icon::new(IconName::CalendarDays)
+                    .w(px(14.))
+                    .h(px(14.))
+                    .text_color(if detail.overdue { danger } else { muted }),
+            )
+            .child(
+                Label::new(match detail.due_on.clone() {
+                    Some(due) => due,
+                    None => "No due date".to_string(),
+                })
+                .text_sm()
+                .text_color(if detail.overdue { danger } else { muted }),
+            )
+            .child(
+                Button::new("pick-due")
+                    .label("Set")
+                    .compact()
+                    .on_click(cx.listener(|this, _, window, cx| this.open_date_picker(window, cx))),
+            )
+            .children(
+                self.date_picker
+                    .clone()
+                    .map(|picker| DatePicker::new(&picker).into_any_element()),
+            )
+            .into_any_element();
+
+        let assignee_control = h_flex()
+            .gap_2()
+            .items_center()
+            .child(
+                Icon::new(IconName::CircleUserRound)
+                    .w(px(14.))
+                    .h(px(14.))
+                    .text_color(muted),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .children(self.assignee_select.clone().map(|state| {
+                        Select::new(&state)
+                            .placeholder("Unassigned")
+                            .into_any_element()
+                    })),
+            )
+            .into_any_element();
+
+        let section_control = h_flex()
+            .gap_2()
+            .items_center()
+            .child(
+                Icon::new(IconName::Hash)
+                    .w(px(14.))
+                    .h(px(14.))
+                    .text_color(muted),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .children(self.section_select.clone().map(|state| {
+                        Select::new(&state)
+                            .placeholder("Move to section")
+                            .into_any_element()
+                    })),
+            )
+            .into_any_element();
+
+        let section_label = |icon: IconName, text: &str| {
+            h_flex()
+                .gap_2()
+                .items_center()
+                .child(Icon::new(icon).w(px(14.)).h(px(14.)).text_color(muted))
+                .child(
+                    Label::new(text.to_string())
+                        .text_xs()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(muted),
+                )
+                .into_any_element()
+        };
+
         Some(
             v_flex()
-                .w(px(380.))
+                .w(layout.drawer)
+                .flex_shrink_0()
                 .h_full()
-                .p_3()
-                .gap_2()
+                .gap_3()
+                .p_4()
+                .bg(popover)
                 .border_l_1()
-                .border_color(cx.theme().border)
+                .border_color(border)
                 .overflow_y_scrollbar()
                 .child(header)
                 .child(title_area)
                 .child(completion)
-                .child(
-                    h_flex()
-                        .gap_2()
-                        .items_center()
-                        .child(Label::new(match detail.due_on.clone() {
-                            Some(due) => format!("Due {due}"),
-                            None => "No due date".to_string(),
-                        }))
-                        .child(Button::new("pick-due").label("Set due date").on_click(
-                            cx.listener(|this, _, window, cx| this.open_date_picker(window, cx)),
-                        ))
-                        .children(
-                            self.date_picker
-                                .clone()
-                                .map(|picker| DatePicker::new(&picker).into_any_element()),
-                        ),
-                )
-                .child(Label::new("Assignee"))
-                .child(
-                    h_flex()
-                        .gap_2()
-                        .items_center()
-                        .children(self.assignee_select.clone().map(|state| {
-                            Select::new(&state)
-                                .placeholder("Unassigned")
-                                .into_any_element()
-                        })),
-                )
-                .child(Label::new("Section"))
-                .child(
-                    h_flex()
-                        .gap_2()
-                        .items_center()
-                        .children(self.section_select.clone().map(|state| {
-                            Select::new(&state)
-                                .placeholder("Move to section")
-                                .into_any_element()
-                        })),
-                )
-                .child(Label::new("Description"))
+                .child(div().h(px(1.)).bg(border))
+                .child(property_row(
+                    IconName::CalendarDays,
+                    "Due date",
+                    due_control,
+                    border,
+                    muted,
+                ))
+                .child(property_row(
+                    IconName::CircleUserRound,
+                    "Assignee",
+                    assignee_control,
+                    border,
+                    muted,
+                ))
+                .child(property_row(
+                    IconName::Hash,
+                    "Section",
+                    section_control,
+                    border,
+                    muted,
+                ))
+                .child(section_label(IconName::Type, "Description"))
                 .child(notes_area)
-                .child(Label::new("Subtasks"))
+                .child(div().h(px(1.)).bg(border))
+                .child(section_label(IconName::ListChecks, "Subtasks"))
                 .children(subtask_rows)
                 .child(
                     h_flex()
@@ -1099,11 +1303,14 @@ impl AppShell {
                         .child(div().flex_1().child(Input::new(&self.subtask_input)))
                         .child(
                             Button::new("add-subtask")
+                                .icon(IconName::Plus)
                                 .label("Add")
+                                .compact()
                                 .on_click(cx.listener(|this, _, _, cx| this.add_subtask(cx))),
                         ),
                 )
-                .child(Label::new("Comments"))
+                .child(div().h(px(1.)).bg(border))
+                .child(section_label(IconName::MessageSquare, "Comments"))
                 .children(comment_rows)
                 .child(
                     h_flex()
@@ -1112,7 +1319,9 @@ impl AppShell {
                         .child(div().flex_1().child(Input::new(&self.comment_input)))
                         .child(
                             Button::new("send-comment")
+                                .icon(IconName::Send)
                                 .label("Send")
+                                .compact()
                                 .on_click(cx.listener(|this, _, _, cx| this.send_comment(cx))),
                         ),
                 )
@@ -1125,57 +1334,145 @@ impl AppShell {
             .pat_error
             .clone()
             .unwrap_or_else(|| "Sign in with a Personal Access Token".to_string());
+        let muted = cx.theme().muted_foreground;
+        let border = cx.theme().border;
+        let popover = cx.theme().popover;
+        let primary = cx.theme().primary;
 
-        v_flex()
+        div()
             .size_full()
+            .flex()
             .items_center()
             .justify_center()
-            .gap_3()
-            .child(Label::new("asana-rs"))
-            .child(Label::new(message))
-            .child(div().w(px(420.0)).child(Input::new(&self.pat_input)))
+            .bg(cx.theme().background)
             .child(
-                Button::new("connect")
-                    .primary()
-                    .label(if self.connecting {
-                        "Connecting..."
-                    } else {
-                        "Connect"
-                    })
-                    .on_click(cx.listener(|this, _, window, cx| this.connect(window, cx))),
+                v_flex()
+                    .w(px(420.))
+                    .gap_3()
+                    .p_6()
+                    .rounded_lg()
+                    .border_1()
+                    .border_color(border)
+                    .bg(popover)
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .items_center()
+                            .child(
+                                div()
+                                    .w(px(28.))
+                                    .h(px(28.))
+                                    .rounded_md()
+                                    .bg(primary)
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(
+                                        Icon::new(IconName::CircleCheckBig).w(px(16.)).h(px(16.)),
+                                    ),
+                            )
+                            .child(
+                                Label::new("asana-rs")
+                                    .text_lg()
+                                    .font_weight(FontWeight::SEMIBOLD),
+                            ),
+                    )
+                    .child(Label::new(message).text_sm().text_color(muted))
+                    .child(Input::new(&self.pat_input))
+                    .child(
+                        Button::new("connect")
+                            .primary()
+                            .label(if self.connecting {
+                                "Connecting..."
+                            } else {
+                                "Connect"
+                            })
+                            .on_click(cx.listener(|this, _, window, cx| this.connect(window, cx))),
+                    ),
             )
             .into_any_element()
     }
 
-    fn render_sidebar(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_sidebar(&self, layout: &Layout, cx: &mut Context<Self>) -> AnyElement {
         let workspace_name = self
             .workspaces
             .iter()
             .find(|workspace| Some(&workspace.gid) == self.active_workspace.as_ref())
             .map(|workspace| workspace.name.clone())
             .unwrap_or_else(|| "No workspace".to_string());
+        let muted = cx.theme().muted_foreground;
+        let primary = cx.theme().primary;
+        let primary_fg = cx.theme().primary_foreground;
+        let dot = if self.syncing {
+            cx.theme().warning
+        } else {
+            cx.theme().success
+        };
+
+        let my_tasks_active = self
+            .active_container
+            .as_deref()
+            .map(|gid| !self.projects.iter().any(|project| project.gid == gid))
+            .unwrap_or(false);
 
         let projects: Vec<SidebarMenuItem> = self
             .projects
             .iter()
             .map(|project| {
                 let gid = project.gid.clone();
-                SidebarMenuItem::new(project.name.clone()).on_click(
-                    cx.listener(move |this, _, _, cx| this.select_project(gid.clone(), cx)),
-                )
+                let active = self.active_container.as_deref() == Some(project.gid.as_str());
+                SidebarMenuItem::new(project.name.clone())
+                    .icon(IconName::Hash)
+                    .active(active)
+                    .on_click(
+                        cx.listener(move |this, _, _, cx| this.select_project(gid.clone(), cx)),
+                    )
             })
             .collect();
 
-        Sidebar::<SidebarGroup<SidebarMenu>>::new("sidebar")
-            .header(SidebarHeader::new().child(Label::new("asana-rs")))
+        let header_avatar = div()
+            .w(px(26.))
+            .h(px(26.))
+            .flex_shrink_0()
+            .rounded_md()
+            .bg(primary)
+            .flex()
+            .items_center()
+            .justify_center()
             .child(
-                SidebarGroup::<SidebarMenu>::new("Workspace")
-                    .child(SidebarMenu::new().child(SidebarMenuItem::new(workspace_name))),
+                Label::new("A")
+                    .text_xs()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(primary_fg),
+            );
+
+        Sidebar::<SidebarGroup<SidebarMenu>>::new("sidebar")
+            .header(
+                SidebarHeader::new().child(
+                    h_flex().gap_2().items_center().child(header_avatar).child(
+                        v_flex()
+                            .gap_1()
+                            .child(
+                                Label::new("asana-rs")
+                                    .text_sm()
+                                    .font_weight(FontWeight::SEMIBOLD),
+                            )
+                            .children((!layout.compact).then(|| {
+                                Label::new(workspace_name.clone())
+                                    .text_xs()
+                                    .text_color(muted)
+                                    .truncate()
+                                    .into_any_element()
+                            })),
+                    ),
+                ),
             )
             .child(
-                SidebarGroup::<SidebarMenu>::new("Navigate").child(
+                SidebarGroup::<SidebarMenu>::new("Work").child(
                     SidebarMenu::new().child(
                         SidebarMenuItem::new("My Tasks")
+                            .icon(IconName::CircleCheckBig)
+                            .active(my_tasks_active)
                             .on_click(cx.listener(|this, _, _, cx| this.select_my_tasks(cx))),
                     ),
                 ),
@@ -1184,25 +1481,56 @@ impl AppShell {
                 SidebarGroup::<SidebarMenu>::new("Projects")
                     .child(SidebarMenu::new().children(projects)),
             )
-            .footer(SidebarFooter::new().child(Label::new(if self.syncing {
-                "Syncing..."
-            } else {
-                "Up to date"
-            })))
+            .footer(
+                SidebarFooter::new().child(
+                    h_flex()
+                        .gap_2()
+                        .items_center()
+                        .child(div().w(px(6.)).h(px(6.)).rounded_full().bg(dot))
+                        .child(
+                            Label::new(if self.syncing {
+                                "Syncing..."
+                            } else {
+                                "Up to date"
+                            })
+                            .text_xs()
+                            .text_color(muted),
+                        ),
+                ),
+            )
             .into_any_element()
     }
 
     fn render_row(&mut self, index: usize, cx: &mut Context<Self>) -> AnyElement {
         match self.rows.get(index).cloned() {
-            Some(Row::Section { gid, name }) => div()
-                .id(ElementId::Name(format!("section-{gid}").into()))
-                .pt_3()
-                .pb_1()
-                .mb_1()
-                .border_b_1()
-                .border_color(cx.theme().border)
-                .child(Label::new(name))
-                .into_any_element(),
+            Some(Row::Section { gid, name }) => {
+                let muted = cx.theme().muted_foreground;
+                let count = self
+                    .tasks
+                    .iter()
+                    .filter(|task| task.section_gid.as_deref() == Some(gid.as_str()))
+                    .count();
+                h_flex()
+                    .id(ElementId::Name(format!("section-{gid}").into()))
+                    .h(px(36.))
+                    .px_3()
+                    .gap_2()
+                    .items_center()
+                    .child(
+                        Icon::new(IconName::ChevronDown)
+                            .w(px(13.))
+                            .h(px(13.))
+                            .text_color(muted),
+                    )
+                    .child(
+                        Label::new(name)
+                            .text_sm()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .flex_1(),
+                    )
+                    .child(Label::new(count.to_string()).text_xs().text_color(muted))
+                    .into_any_element()
+            }
             Some(Row::Task(task)) => {
                 let gid = task.gid.clone();
                 let completed = task.completed;
@@ -1220,39 +1548,59 @@ impl AppShell {
         completed: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        h_flex()
+        let muted = cx.theme().muted_foreground;
+        let danger = cx.theme().danger;
+        let accent = cx.theme().accent;
+        let chip_bg = cx.theme().secondary;
+        let selected = self.selected_task.as_deref() == Some(task.gid.as_str());
+        let due = due_text(task);
+        let overdue = task.overdue;
+
+        let title = Label::new(task.name.clone()).text_sm();
+        let title = if completed {
+            title.text_color(muted)
+        } else {
+            title
+        };
+
+        let mut row = h_flex()
             .id(ElementId::Name(format!("task-{}", task.gid).into()))
-            .py_1()
+            .h(px(40.))
+            .mx_2()
             .px_2()
-            .rounded_sm()
             .gap_2()
-            .on_click(cx.listener({
-                let gid = task.gid.clone();
-                move |this, _, window, cx| this.open_task(gid.clone(), window, cx)
-            }))
             .items_center()
-            .child(
-                Checkbox::new(ElementId::Name(format!("check-{}", task.gid).into()))
-                    .checked(completed)
-                    .on_change(cx.listener(move |this, checked, _, _| {
-                        this.send(CoreCommand::ToggleTaskComplete {
-                            task_gid: gid.clone(),
-                            completed: *checked,
-                        });
-                    })),
-            )
-            .child(Label::new(task.name.clone()))
-            .children(
-                task.due_on
-                    .clone()
-                    .map(|due| Label::new(due).into_any_element()),
-            )
-            .children(
-                task.assignee_name
-                    .clone()
-                    .map(|assignee| Label::new(assignee).into_any_element()),
-            )
-            .into_any_element()
+            .rounded_md();
+        if selected {
+            row = row.bg(accent);
+        }
+
+        row.on_click(cx.listener({
+            let gid = task.gid.clone();
+            move |this, _, window, cx| this.open_task(gid.clone(), window, cx)
+        }))
+        .child(
+            Checkbox::new(ElementId::Name(format!("check-{}", task.gid).into()))
+                .checked(completed)
+                .on_change(cx.listener(move |this, checked, _, _| {
+                    this.send(CoreCommand::ToggleTaskComplete {
+                        task_gid: gid.clone(),
+                        completed: *checked,
+                    });
+                })),
+        )
+        .child(div().flex_1().min_w(px(0.)).child(title))
+        .children(due.map(|due| due_chip(due, overdue, muted, danger, chip_bg)))
+        .children(
+            (task.num_subtasks > 0)
+                .then(|| count_chip(task.num_subtasks, IconName::ListChecks, muted, chip_bg)),
+        )
+        .children(
+            task.assignee_name
+                .clone()
+                .map(|name| avatar(&name, 20., chip_bg, muted)),
+        )
+        .into_any_element()
     }
 
     fn switch_view(&mut self, mode: ViewMode, cx: &mut Context<Self>) {
@@ -1264,49 +1612,47 @@ impl AppShell {
         cx.notify();
     }
 
-    /// One Kanban column per section, with the section's cards.
-    fn render_board(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let mut columns: Vec<AnyElement> = Vec::new();
-        let tasks = self.tasks.clone();
-
-        for section in self.sections.clone() {
-            let cards: Vec<AnyElement> = tasks
-                .iter()
-                .filter(|task| task.section_gid.as_deref() == Some(section.gid.as_str()))
-                .cloned()
-                .map(|task| self.render_card(task, cx))
-                .collect();
-            columns.push(self.render_column(section.gid, section.name, cards, cx));
-        }
-
-        let unsectioned: Vec<AnyElement> = tasks
+    fn render_board(&mut self, layout: &Layout, cx: &mut Context<Self>) -> AnyElement {
+        let mut buckets: Vec<(String, String, Vec<TaskListItem>)> = self
+            .sections
+            .iter()
+            .map(|section| {
+                let tasks = self
+                    .tasks
+                    .iter()
+                    .filter(|task| task.section_gid.as_deref() == Some(section.gid.as_str()))
+                    .cloned()
+                    .collect();
+                (section.gid.clone(), section.name.clone(), tasks)
+            })
+            .collect();
+        let unsectioned: Vec<TaskListItem> = self
+            .tasks
             .iter()
             .filter(|task| task.section_gid.is_none())
             .cloned()
-            .map(|task| self.render_card(task, cx))
             .collect();
         if !unsectioned.is_empty() {
-            columns.push(self.render_column(
+            buckets.push((
                 "unsectioned".to_string(),
                 "No section".to_string(),
                 unsectioned,
-                cx,
             ));
         }
 
-        if columns.is_empty() {
-            return div()
-                .size_full()
-                .items_center()
-                .justify_center()
-                .child(Label::new("No sections cached yet"))
-                .into_any_element();
+        if buckets.is_empty() {
+            return empty_state(IconName::Kanban, "No sections yet", cx);
         }
+
+        let columns: Vec<AnyElement> = buckets
+            .into_iter()
+            .map(|(gid, name, tasks)| self.render_column(gid, name, tasks, layout, cx))
+            .collect();
 
         h_flex()
             .size_full()
             .gap_3()
-            .p_4()
+            .p_3()
             .items_start()
             .overflow_scrollbar()
             .children(columns)
@@ -1317,66 +1663,128 @@ impl AppShell {
         &mut self,
         section_gid: String,
         title: String,
-        cards: Vec<AnyElement>,
-        _cx: &mut Context<Self>,
+        tasks: Vec<TaskListItem>,
+        layout: &Layout,
+        cx: &mut Context<Self>,
     ) -> AnyElement {
+        let muted = cx.theme().muted_foreground;
+        let border = cx.theme().border;
+        let column_bg = cx.theme().muted;
+        let count = tasks.len();
+        let cards: Vec<AnyElement> = tasks
+            .into_iter()
+            .map(|task| self.render_card(task, cx))
+            .collect();
+
+        let mut body = v_flex().gap_2();
+        if cards.is_empty() {
+            body = body.child(
+                div()
+                    .py_4()
+                    .flex()
+                    .justify_center()
+                    .child(Label::new("No tasks").text_xs().text_color(muted)),
+            );
+        }
+        body = body.children(cards);
+
         v_flex()
             .id(ElementId::Name(format!("column-{section_gid}").into()))
-            .w(px(280.))
+            .w(layout.column)
             .flex_shrink_0()
             .gap_2()
             .p_2()
-            .rounded_md()
+            .rounded_lg()
+            .bg(column_bg)
             .border_1()
-            .border_color(_cx.theme().border)
-            .child(Label::new(title))
-            .children(cards)
+            .border_color(border)
+            .child(
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .px_1()
+                    .py_1()
+                    .child(
+                        Label::new(title)
+                            .text_sm()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .flex_1()
+                            .truncate(),
+                    )
+                    .child(Label::new(count.to_string()).text_xs().text_color(muted)),
+            )
+            .child(body)
             .into_any_element()
     }
 
     fn render_card(&mut self, task: TaskListItem, cx: &mut Context<Self>) -> AnyElement {
-        let gid = task.gid.clone();
+        let muted = cx.theme().muted_foreground;
+        let danger = cx.theme().danger;
+        let border = cx.theme().border;
+        let card_bg = cx.theme().popover;
+        let chip_bg = cx.theme().secondary;
+        let check_gid = task.gid.clone();
+        let open_gid = task.gid.clone();
         let completed = task.completed;
-        let due = task.due_on.clone();
+        let due = due_text(&task);
+        let overdue = task.overdue;
         let assignee = task.assignee_name.clone();
+        let subtasks = task.num_subtasks;
 
-        v_flex()
+        let title = Label::new(task.name.clone()).text_sm().truncate();
+        let title = if completed {
+            title.text_color(muted)
+        } else {
+            title
+        };
+
+        let mut card = h_flex()
             .id(ElementId::Name(format!("card-{}", task.gid).into()))
             .w_full()
-            .gap_1()
+            .items_start()
+            .gap_2()
             .p_2()
             .rounded_md()
+            .bg(card_bg)
             .border_1()
-            .border_color(cx.theme().border)
-            .child(Label::new(task.name.clone()))
-            .children(due.map(|due| Label::new(format!("Due {due}")).into_any_element()))
-            .children(assignee.map(|name| Label::new(name).into_any_element()))
+            .border_color(border);
+
+        card = card
             .child(
                 Checkbox::new(ElementId::Name(format!("card-check-{}", task.gid).into()))
                     .checked(completed)
                     .on_change(cx.listener(move |this, checked, _, _| {
                         this.send(CoreCommand::ToggleTaskComplete {
-                            task_gid: gid.clone(),
+                            task_gid: check_gid.clone(),
                             completed: *checked,
                         });
                     })),
             )
-            .on_click(
-                cx.listener(move |this, _, window, cx| {
-                    this.open_task(task.gid.clone(), window, cx)
-                }),
-            )
-            .into_any_element()
+            .child(
+                v_flex().flex_1().min_w(px(0.)).gap_2().child(title).child(
+                    h_flex()
+                        .gap_2()
+                        .items_center()
+                        .children(due.map(|due| due_chip(due, overdue, muted, danger, chip_bg)))
+                        .children(
+                            (subtasks > 0).then(|| {
+                                count_chip(subtasks, IconName::ListChecks, muted, chip_bg)
+                            }),
+                        )
+                        .child(div().flex_1())
+                        .children(assignee.map(|name| avatar(&name, 18., chip_bg, muted))),
+                ),
+            );
+
+        card.on_click(
+            cx.listener(move |this, _, window, cx| this.open_task(open_gid.clone(), window, cx)),
+        )
+        .into_any_element()
     }
 
     fn render_list(&mut self, cx: &mut Context<Self>) -> AnyElement {
         if self.rows.is_empty() {
-            return div()
-                .size_full()
-                .items_center()
-                .justify_center()
-                .child(Label::new("No tasks cached yet"))
-                .into_any_element();
+            return empty_state(IconName::ListChecks, "No tasks yet", cx);
         }
 
         let row_sizes = self.row_sizes.clone();
@@ -1384,6 +1792,7 @@ impl AppShell {
             .flex_1()
             .size_full()
             .overflow_hidden()
+            .py_2()
             .child(
                 v_virtual_list(
                     cx.entity(),
@@ -1430,69 +1839,121 @@ impl AppShell {
         std::process::exit(0);
     }
 
-    fn render_main(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        v_flex()
-            .size_full()
-            .child(
-                h_flex()
-                    .p_3()
-                    .gap_2()
-                    .items_center()
-                    .border_b_1()
-                    .border_color(cx.theme().border)
-                    .child(Label::new(self.container_title()))
-                    .child(
-                        Button::new("refresh")
-                            .label("Refresh")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.send(CoreCommand::RefreshView {
-                                    view_id: this.view_id,
-                                });
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        Button::new("open-palette").label("Search").on_click(
-                            cx.listener(|this, _, window, cx| this.open_palette(window, cx)),
-                        ),
-                    )
-                    .child(Button::new("view-list").label("List").on_click(
-                        cx.listener(|this, _, _, cx| this.switch_view(ViewMode::List, cx)),
-                    ))
-                    .child(Button::new("view-board").label("Board").on_click(
-                        cx.listener(|this, _, _, cx| this.switch_view(ViewMode::Board, cx)),
-                    )),
-            )
-            .child(match self.view_mode {
-                ViewMode::List => self.render_list(cx),
-                ViewMode::Board => self.render_board(cx),
-            })
-            .into_any_element()
-    }
-
-    /// Bottom strip: sync state plus the last actionable failure.
-    ///
-    /// Informational toasts already surface as notifications, so only warnings
-    /// and errors linger here, and a successful refresh clears them.
     fn render_footer(&self, cx: &mut Context<Self>) -> AnyElement {
-        let sync = if self.syncing {
-            "Syncing..."
-        } else {
-            "Up to date"
-        };
+        let muted = cx.theme().muted_foreground;
+        let border = cx.theme().border;
+        let background = cx.theme().status_bar;
+        let danger = cx.theme().danger;
+        let warning = cx.theme().warning;
+
         let mut row = h_flex()
-            .p_2()
-            .gap_3()
+            .h(px(26.))
+            .px_3()
+            .gap_2()
             .items_center()
+            .bg(background)
             .border_t_1()
-            .border_color(cx.theme().border)
-            .child(Label::new(sync));
+            .border_color(border)
+            .child(
+                Icon::new(if self.syncing {
+                    IconName::CircleDashed
+                } else {
+                    IconName::CircleCheckBig
+                })
+                .w(px(12.))
+                .h(px(12.))
+                .text_color(muted),
+            )
+            .child(
+                Label::new(if self.syncing {
+                    "Syncing..."
+                } else {
+                    "Up to date"
+                })
+                .text_xs()
+                .text_color(muted),
+            );
+
         if let Some((level, message)) = &self.status
             && matches!(level, ToastLevel::Warning | ToastLevel::Error)
         {
-            row = row.child(Label::new(message.clone()));
+            let color = if *level == ToastLevel::Error {
+                danger
+            } else {
+                warning
+            };
+            row = row
+                .child(div().flex_1())
+                .child(Label::new(message.clone()).text_xs().text_color(color));
         }
+
         row.into_any_element()
+    }
+
+    fn render_main(&mut self, layout: &Layout, cx: &mut Context<Self>) -> AnyElement {
+        let border = cx.theme().border;
+
+        let header = h_flex()
+            .h(px(48.))
+            .px_4()
+            .gap_2()
+            .items_center()
+            .border_b_1()
+            .border_color(border)
+            .child(
+                Label::new(self.container_title())
+                    .text_lg()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .truncate(),
+            )
+            .child(div().flex_1())
+            .child(
+                Button::new("refresh")
+                    .icon(IconName::RefreshCw)
+                    .compact()
+                    .tooltip("Refresh")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.send(CoreCommand::RefreshView {
+                            view_id: this.view_id,
+                        });
+                        cx.notify();
+                    })),
+            )
+            .child(
+                Button::new("open-palette")
+                    .icon(IconName::Search)
+                    .label("Search")
+                    .compact()
+                    .on_click(cx.listener(|this, _, window, cx| this.open_palette(window, cx))),
+            )
+            .child(div().w(px(1.)).h(px(20.)).bg(border))
+            .child(
+                Button::new("view-list")
+                    .icon(IconName::List)
+                    .compact()
+                    .toggled(self.view_mode == ViewMode::List)
+                    .tooltip("List")
+                    .on_click(cx.listener(|this, _, _, cx| this.switch_view(ViewMode::List, cx))),
+            )
+            .child(
+                Button::new("view-board")
+                    .icon(IconName::Kanban)
+                    .compact()
+                    .toggled(self.view_mode == ViewMode::Board)
+                    .tooltip("Board")
+                    .on_click(cx.listener(|this, _, _, cx| this.switch_view(ViewMode::Board, cx))),
+            );
+
+        let body = match self.view_mode {
+            ViewMode::List => self.render_list(cx),
+            ViewMode::Board => self.render_board(layout, cx),
+        };
+
+        v_flex()
+            .size_full()
+            .child(header)
+            .child(div().flex_1().overflow_hidden().child(body))
+            .into_any_element()
     }
 }
 
@@ -1521,34 +1982,44 @@ impl Render for AppShell {
             return self.render_auth_gate(cx);
         }
 
-        let sidebar = self.render_sidebar(cx);
+        // Only reserve drawer width when a drawer will actually paint.
+        let drawer_open = self.selected_task.is_some() && self.detail.is_some();
+        let layout = Layout::for_window(
+            window.viewport_size(),
+            drawer_open,
+            self.sections.len().max(1),
+        );
+        let sidebar = self.render_sidebar(&layout, cx);
         let body = if self.palette_open {
             self.render_palette(cx)
         } else {
-            self.render_main(cx)
+            self.render_main(&layout, cx)
         };
-        let drawer = self.render_drawer(window, cx);
+        let drawer = self.render_drawer(window, &layout, cx);
         let footer = self.render_footer(cx);
 
         let border = cx.theme().border;
-        // The panes form a row; the footer is a sibling *below* them, not a
-        // fourth column.
+        let sidebar_bg = cx.theme().sidebar;
+        let background = cx.theme().background;
+
         let main = h_flex()
             .flex_1()
             .child(
                 div()
-                    .w(px(260.0))
+                    .w(layout.sidebar)
+                    .flex_shrink_0()
                     .h_full()
+                    .bg(sidebar_bg)
                     .border_r_1()
                     .border_color(border)
                     .child(sidebar),
             )
-            .child(div().flex_1().h_full().child(body))
+            .child(div().flex_1().min_w(px(0.)).h_full().child(body))
             .children(drawer);
 
         let mut root = v_flex()
             .size_full()
-            .bg(cx.theme().background)
+            .bg(background)
             .child(main)
             .child(footer);
 
@@ -1569,6 +2040,141 @@ impl Render for AppShell {
 
         root.into_any_element()
     }
+}
+
+/// Geometry derived from the window so the shell adapts instead of clipping.
+struct Layout {
+    sidebar: Pixels,
+    drawer: Pixels,
+    column: Pixels,
+    compact: bool,
+}
+
+impl Layout {
+    fn for_window(viewport: Size<Pixels>, drawer_open: bool, columns: usize) -> Self {
+        let width = viewport.width.as_f32();
+        let compact = width < 1100.0;
+        let sidebar = if compact { 200.0 } else { 248.0 };
+        let drawer = if drawer_open {
+            (width * 0.32).clamp(300.0, 440.0)
+        } else {
+            0.0
+        };
+        let board = (width - sidebar - drawer - 24.0).max(240.0);
+        let column = if columns <= 1 {
+            board.min(360.0)
+        } else {
+            (board / columns as f32).clamp(220.0, 360.0)
+        };
+        Self {
+            sidebar: px(sidebar),
+            drawer: px(drawer),
+            column: px(column),
+            compact,
+        }
+    }
+}
+
+fn initials(name: &str) -> String {
+    name.split_whitespace()
+        .next()
+        .and_then(|word| word.chars().next())
+        .map(|first| first.to_uppercase().to_string())
+        .unwrap_or_else(|| "?".to_string())
+}
+
+fn avatar(name: &str, size: f32, background: Hsla, foreground: Hsla) -> AnyElement {
+    div()
+        .w(px(size))
+        .h(px(size))
+        .flex_shrink_0()
+        .rounded_full()
+        .bg(background)
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(Label::new(initials(name)).text_xs().text_color(foreground))
+        .into_any_element()
+}
+
+fn due_text(task: &TaskListItem) -> Option<String> {
+    task.due_on.clone().or_else(|| {
+        task.due_at
+            .clone()
+            .map(|value| value.chars().take(10).collect())
+    })
+}
+
+fn due_chip(due: String, overdue: bool, muted: Hsla, danger: Hsla, background: Hsla) -> AnyElement {
+    let color = if overdue { danger } else { muted };
+    h_flex()
+        .flex_shrink_0()
+        .gap_1()
+        .px_2()
+        .py_1()
+        .rounded_md()
+        .bg(background)
+        .items_center()
+        .child(
+            Icon::new(IconName::CalendarDays)
+                .w(px(12.))
+                .h(px(12.))
+                .text_color(color),
+        )
+        .child(Label::new(due).text_xs().text_color(color))
+        .into_any_element()
+}
+
+fn count_chip(count: i64, icon: IconName, muted: Hsla, background: Hsla) -> AnyElement {
+    h_flex()
+        .flex_shrink_0()
+        .gap_1()
+        .px_2()
+        .py_1()
+        .rounded_md()
+        .bg(background)
+        .items_center()
+        .child(Icon::new(icon).w(px(12.)).h(px(12.)).text_color(muted))
+        .child(Label::new(count.to_string()).text_xs().text_color(muted))
+        .into_any_element()
+}
+
+fn property_row(
+    icon: IconName,
+    label: &str,
+    control: AnyElement,
+    border: Hsla,
+    muted: Hsla,
+) -> AnyElement {
+    h_flex()
+        .gap_3()
+        .py_2()
+        .items_center()
+        .border_b_1()
+        .border_color(border)
+        .child(
+            h_flex()
+                .w(px(104.))
+                .flex_shrink_0()
+                .gap_2()
+                .items_center()
+                .child(Icon::new(icon).w(px(14.)).h(px(14.)).text_color(muted))
+                .child(Label::new(label.to_string()).text_xs().text_color(muted)),
+        )
+        .child(div().flex_1().min_w(px(0.)).child(control))
+        .into_any_element()
+}
+
+fn empty_state(icon: IconName, text: &str, cx: &mut Context<AppShell>) -> AnyElement {
+    let muted = cx.theme().muted_foreground;
+    v_flex()
+        .size_full()
+        .items_center()
+        .justify_center()
+        .gap_3()
+        .child(Icon::new(icon).w(px(28.)).h(px(28.)).text_color(muted))
+        .child(Label::new(text.to_string()).text_sm().text_color(muted))
+        .into_any_element()
 }
 
 /// Resident set size of this process in MiB, when the platform reports it.
