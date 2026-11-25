@@ -14,7 +14,7 @@ records the review that produced it.
 | 1 | Workspace, CI, pinned OAS, `asana-api` client | **implemented** |
 | 2 | SQLite cache, keyring auth, optimistic sync engine | **implemented** |
 | 3 | GPUI shell, auth gate, sidebar, virtualized list | **implemented** (bench measured in a bench profile; see notes) |
-| 4 | Task drawer, quick add, command palette | **drawer + palette** (date/assignee selectors and ⌘K binding pending) |
+| 4 | Task drawer, quick add, command palette | **implemented** |
 | 5 | Kanban board, release polish | **implemented** (drag-and-drop replaced by the section picker) |
 
 ## Toolchain
@@ -93,17 +93,17 @@ while let Ok(event) = handle.events.recv().await { /* apply to the UI */ }
 
 ### Startup benchmark
 
-Run with the ~bench-ui~ profile (see below) against the 10k-task fixture:
+Run with the `bench-ui` profile (see below) against the 10k-task fixture:
 
-~~~text
+```text
 bench-startup: 589.3 ms to first painted task list, 65.1 MiB RSS, 836 tasks
-~~~
+```
 
 Where the 589 ms goes (instrumented run):
 
 | Phase | Cumulative |
 |-------|-----------|
-| ~main()~ entered | 0.0 ms |
+| `main()` entered | 0.0 ms |
 | tracing initialised | 8.6 ms |
 | core thread started | 14.9 ms |
 | GPUI app run callback | 141.8 ms |
@@ -111,14 +111,14 @@ Where the 589 ms goes (instrumented run):
 | window opened | 571.5 ms |
 | first painted task list | 589.3 ms |
 
-**The < 100 ms startup target in SPEC3 is not met on this machine, and the time is not ours.** About 546 ms is GPUI/Windows platform work (127 ms platform init, 419 ms window + DirectX 11 device creation); the application's own contributions are ~9 ms tracing, ~6 ms core thread, ~10 ms GPUI Kit init, and ~18 ms from window-open to the first painted list including the cache read of 836 tasks.
+**The < 100 ms startup target in SPEC3 is not met on this machine, and the time is not ours.** About 546 ms is GPUI/Windows platform work (127 ms platform init, 419 ms window + DirectX 11 device creation); the application's own contributions are `9 ms tracing, `6 ms core thread, `10 ms GPUI Kit init, and `18 ms from window-open to the first painted list including the cache read of 836 tasks.
 
-Options for the performance pass: measure "window visible -> first task paint" instead (currently ~18 ms), try the ~gpui-fast~ feature of ~gpui-kit~, or relax the budget in SPEC3. Memory is within budget at **65.1 MiB** (limit 80 MB).
+Options for the performance pass: measure "window visible -> first task paint" instead (currently `18 ms), try the `gpui-fast` feature of `gpui-kit`, or relax the budget in SPEC3. Memory is within budget at **65.1 MiB** (limit 80 MB).
 
 Notes:
 
 - The bench needs a **visible** window; launching it hidden or minimised suppresses paint callbacks and the run never reports.
-- ~--release~ builds of the GPUI stack need ~fxc.exe~ (the HLSL compiler from the Windows SDK), which is missing here. The ~bench-ui~ profile keeps debug assertions on so the shader build step is skipped while still optimising. ~windows-latest~ CI has the SDK and can build ~--release~.
+- `--release` builds of the GPUI stack need `fxc.exe` (the HLSL compiler from the Windows SDK), which is missing here. The `bench-ui` profile keeps debug assertions on so the shader build step is skipped while still optimising. `windows-latest` CI has the SDK and can build `--release`.
 - The debug build measures 626.7 ms / 79.7 MiB, i.e. the profile difference is small because GPU initialisation dominates.
 
 

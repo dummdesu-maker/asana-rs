@@ -9,7 +9,7 @@ use std::time::Instant;
 
 use asana_core::{
     CoreCommand, CoreEvent, CoreHandle, DueUpdate, ProjectSummary, SearchTaskEntry, SectionSummary,
-    StoryItem, TaskDetail, TaskListItem, ToastLevel, ViewMode, WorkspaceSummary,
+    StoryItem, TaskDetail, TaskListItem, ToastLevel, UserSummary, ViewMode, WorkspaceSummary,
 };
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::{
@@ -21,6 +21,7 @@ use gpui_kit::component::{
     label::Label,
     notification::{Notification, NotificationType},
     scroll::ScrollableElement as _,
+    select::{SearchableVec, Select, SelectEvent, SelectItem, SelectState},
     sidebar::{Sidebar, SidebarFooter, SidebarGroup, SidebarHeader, SidebarMenu, SidebarMenuItem},
     text::TextView,
     v_flex, v_virtual_list,
@@ -28,6 +29,25 @@ use gpui_kit::component::{
 use gpui_kit::*;
 
 actions!(asana_app_shortcuts, [TogglePalette, CloseOverlay]);
+
+/// One entry of an assignee or section picker.
+#[derive(Clone)]
+struct PickerItem {
+    value: String,
+    label: String,
+}
+
+impl SelectItem for PickerItem {
+    type Value = String;
+
+    fn title(&self) -> SharedString {
+        self.label.clone().into()
+    }
+
+    fn value(&self) -> &String {
+        &self.value
+    }
+}
 
 /// One flattened row of the center list: a section header or a task.
 #[derive(Clone)]
@@ -44,6 +64,7 @@ pub struct AppShell {
     authenticated: bool,
     connecting: bool,
     workspaces: Vec<WorkspaceSummary>,
+    users: Vec<UserSummary>,
     active_workspace: Option<String>,
     projects: Vec<ProjectSummary>,
     sections: Vec<SectionSummary>,
@@ -68,6 +89,11 @@ pub struct AppShell {
     notes_edit: Option<Entity<TextareaState>>,
     date_picker: Option<Entity<DatePickerState>>,
     _date_subscription: Option<Subscription>,
+    assignee_select: Option<Entity<SelectState<SearchableVec<PickerItem>>>>,
+    section_select: Option<Entity<SelectState<SearchableVec<PickerItem>>>>,
+    _assignee_subscription: Option<Subscription>,
+    _section_subscription: Option<Subscription>,
+    pickers_preselected: bool,
     pending_toasts: Vec<(ToastLevel, String)>,
     _activation: Option<Subscription>,
     subtask_input: Entity<InputState>,
@@ -118,6 +144,7 @@ impl AppShell {
             authenticated: false,
             connecting: false,
             workspaces: Vec::new(),
+            users: Vec::new(),
             active_workspace: None,
             projects: Vec::new(),
             sections: Vec::new(),
@@ -142,6 +169,11 @@ impl AppShell {
             notes_edit: None,
             date_picker: None,
             _date_subscription: None,
+            assignee_select: None,
+            section_select: None,
+            _assignee_subscription: None,
+            _section_subscription: None,
+            pickers_preselected: false,
             pending_toasts: Vec::new(),
             subtask_input,
             comment_input,
@@ -226,7 +258,7 @@ impl AppShell {
                 workspaces,
                 active_workspace_gid,
                 projects,
-                users: _,
+                users,
                 active_container_gid,
                 view_id,
                 sections,
@@ -235,6 +267,7 @@ impl AppShell {
                 view_mode,
             } => {
                 self.workspaces = workspaces;
+                self.users = users;
                 self.active_workspace = active_workspace_gid;
                 self.projects = projects;
                 self.active_container = active_container_gid;
@@ -248,9 +281,10 @@ impl AppShell {
             CoreEvent::WorkspaceDataUpdated {
                 workspace_gid: _,
                 projects,
-                users: _,
+                users,
             } => {
                 self.projects = projects;
+                self.users = users;
             }
             CoreEvent::ViewTasksLoaded {
                 view_id,
@@ -420,7 +454,7 @@ impl AppShell {
 
     // ---------------------------------------------------------------- drawer
 
-    fn open_task(&mut self, task_gid: String, cx: &mut Context<Self>) {
+    fn open_task(&mut self, task_gid: String, window: &mut Window, cx: &mut Context<Self>) {
         self.selected_task = Some(task_gid.clone());
         self.title_edit = None;
         self.notes_edit = None;
@@ -429,10 +463,12 @@ impl AppShell {
         self.stories.clear();
         self.date_picker = None;
         self._date_subscription = None;
+        self.pickers_preselected = false;
         self.send(CoreCommand::SelectTask {
             requested_gid: task_gid.clone(),
             task_gid,
         });
+        self.rebuild_pickers(window, cx);
         cx.notify();
     }
 
@@ -441,7 +477,88 @@ impl AppShell {
         self.detail = None;
         self.title_edit = None;
         self.notes_edit = None;
+        self.assignee_select = None;
+        self.section_select = None;
+        self._assignee_subscription = None;
+        self._section_subscription = None;
         cx.notify();
+    }
+
+    /// Rebuilds the assignee and section pickers for the open task.
+    fn rebuild_pickers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut assignee_items = vec![PickerItem {
+            value: String::new(),
+            label: "Unassigned".to_string(),
+        }];
+        assignee_items.extend(self.users.iter().map(|user| PickerItem {
+            value: user.gid.clone(),
+            label: user.name.clone(),
+        }));
+
+        let assignee_state =
+            cx.new(|cx| SelectState::new(SearchableVec::from(assignee_items), None, window, cx));
+        self._assignee_subscription = Some(cx.subscribe(
+            &assignee_state,
+            |this, _state, event: &SelectEvent<SearchableVec<PickerItem>>, cx| {
+                let SelectEvent::Confirm(Some(value)) = event else {
+                    return;
+                };
+                let Some(task_gid) = this.selected_task.clone() else {
+                    return;
+                };
+                let assignee_gid = if value.is_empty() {
+                    Some(None)
+                } else {
+                    Some(Some(value.clone()))
+                };
+                this.send(CoreCommand::UpdateTask {
+                    task_gid,
+                    name: None,
+                    notes: None,
+                    due: None,
+                    assignee_gid,
+                });
+                cx.notify();
+            },
+        ));
+        self.assignee_select = Some(assignee_state);
+
+        let section_items: Vec<PickerItem> = self
+            .sections
+            .iter()
+            .map(|section| PickerItem {
+                value: section.gid.clone(),
+                label: section.name.clone(),
+            })
+            .collect();
+        if section_items.is_empty() {
+            self.section_select = None;
+            self._section_subscription = None;
+            return;
+        }
+
+        let section_state =
+            cx.new(|cx| SelectState::new(SearchableVec::from(section_items), None, window, cx));
+        self._section_subscription = Some(cx.subscribe(
+            &section_state,
+            |this, _state, event: &SelectEvent<SearchableVec<PickerItem>>, cx| {
+                let SelectEvent::Confirm(Some(value)) = event else {
+                    return;
+                };
+                let (Some(container_gid), Some(task_gid)) =
+                    (this.active_container.clone(), this.selected_task.clone())
+                else {
+                    return;
+                };
+                this.send(CoreCommand::MoveTaskToSection {
+                    container_gid,
+                    task_gid,
+                    target_section_gid: value.clone(),
+                });
+                cx.notify();
+            },
+        ));
+        self.section_select = Some(section_state);
     }
 
     fn open_date_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -629,9 +746,9 @@ impl AppShell {
                     .id(ElementId::Name(format!("palette-{}", entry.gid).into()))
                     .p_2()
                     .child(Label::new(entry.name))
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                    .on_click(cx.listener(move |this, _, window, cx| {
                         this.close_palette(cx);
-                        this.open_task(gid.clone(), cx);
+                        this.open_task(gid.clone(), window, cx);
                     })),
             );
         }
@@ -641,8 +758,29 @@ impl AppShell {
 
     // --------------------------------------------------------------- drawer
 
-    fn render_drawer(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn render_drawer(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let detail = self.detail.clone()?;
+
+        if !self.pickers_preselected {
+            if let Some(select) = self.assignee_select.clone() {
+                let current = detail
+                    .assignee
+                    .as_ref()
+                    .map(|assignee| assignee.gid.clone())
+                    .unwrap_or_default();
+                select.update(cx, |state, cx| {
+                    state.set_selected_value(&current, window, cx);
+                });
+            }
+            if let Some(select) = self.section_select.clone()
+                && let Some(section) = detail.section_gid.clone()
+            {
+                select.update(cx, |state, cx| {
+                    state.set_selected_value(&section, window, cx);
+                });
+            }
+            self.pickers_preselected = true;
+        }
         let task_gid = self
             .selected_task
             .clone()
@@ -786,28 +924,28 @@ impl AppShell {
                                 .map(|picker| DatePicker::new(&picker).into_any_element()),
                         ),
                 )
-                .child(Label::new("Move to section"))
-                .child(h_flex().gap_1().flex_wrap().children(
-                    self.sections.clone().into_iter().map(|section| {
-                        let section_gid = section.gid.clone();
-                        let container = self.active_container.clone();
-                        Button::new(ElementId::Name(format!("move-{}", section.gid).into()))
-                            .label(section.name.clone())
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                let (Some(container_gid), Some(task_gid)) =
-                                    (container.clone(), this.selected_task.clone())
-                                else {
-                                    return;
-                                };
-                                this.send(CoreCommand::MoveTaskToSection {
-                                    container_gid,
-                                    task_gid,
-                                    target_section_gid: section_gid.clone(),
-                                });
-                                cx.notify();
-                            }))
-                    }),
-                ))
+                .child(Label::new("Assignee"))
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .items_center()
+                        .children(self.assignee_select.clone().map(|state| {
+                            Select::new(&state)
+                                .placeholder("Unassigned")
+                                .into_any_element()
+                        })),
+                )
+                .child(Label::new("Section"))
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .items_center()
+                        .children(self.section_select.clone().map(|state| {
+                            Select::new(&state)
+                                .placeholder("Move to section")
+                                .into_any_element()
+                        })),
+                )
                 .child(Label::new("Description"))
                 .child(notes_area)
                 .child(Label::new("Subtasks"))
@@ -941,7 +1079,7 @@ impl AppShell {
             .gap_2()
             .on_click(cx.listener({
                 let gid = task.gid.clone();
-                move |this, _, _, cx| this.open_task(gid.clone(), cx)
+                move |this, _, window, cx| this.open_task(gid.clone(), window, cx)
             }))
             .items_center()
             .child(
@@ -1068,7 +1206,11 @@ impl AppShell {
                         });
                     })),
             )
-            .on_click(cx.listener(move |this, _, _, cx| this.open_task(task.gid.clone(), cx)))
+            .on_click(
+                cx.listener(move |this, _, window, cx| {
+                    this.open_task(task.gid.clone(), window, cx)
+                }),
+            )
             .into_any_element()
     }
 
@@ -1206,7 +1348,7 @@ impl Render for AppShell {
         } else {
             self.render_main(cx)
         };
-        let drawer = self.render_drawer(cx);
+        let drawer = self.render_drawer(window, cx);
         let status = self.render_status();
 
         let mut root = div()
