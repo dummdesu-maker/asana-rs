@@ -98,7 +98,7 @@ asana-rs/
 
 - Fetch `defs/asana_oas.yaml` from a **pinned commit SHA** of `https://github.com/Asana/openapi` (never floating `master`). Record the commit SHA, SHA-256 checksum, and Apache-2.0 attribution in `specs/SOURCE.md`.
 - Generate Rust types into `crates/asana-api/src/generated/` with `openapi-to-rust` (`cargo install --locked openapi-to-rust`). Generation is checked in; **no `build.rs`** and no re-download at build time.
-- **Trimming Rule:** the full OAS is about 3.5 MB and 460+ schemas. If generating all of it hurts compile time or hits unsupported `anyOf` unions, run the checked-in `scripts/trim_oas.py`, which deterministically subsets `specs/asana_oas.yaml` to `workspaces`, `users`, `user_task_lists`, `projects`, `sections`, `tasks`, `stories`, `events`. Never hand-edit the YAML without updating the script.
+- **Trimming Rule:** the full OAS is about 3.5 MB and 460+ schemas. If generating all of it hurts compile time or hits unsupported `anyOf` unions, run the checked-in `scripts/trim_oas.py`, which deterministically subsets `specs/asana_oas.yaml` to `workspaces`, `users`, `user_task_lists`, `projects`, `sections`, `tasks`, `stories`, `events`. Never hand-edit the YAML without updating the script. Two quirks of the upstream document: it does not declare `GET /users/me` (runtime-only, so the client implements it by hand), and its status codes are unquoted integers, so `trim_oas.py` normalises `responses` keys to strings.
 
 ### 3.2 `AsanaClient` & Error Mapping
 
@@ -536,7 +536,7 @@ Execute strictly in order. **Do not advance** until every check in the current g
 ## 7. Deferred / Out of Scope (v1)
 
 - **Tags** — no `tags` table; excluded from `TASK_DETAIL_FIELDS`. Add a full read/write path when the UI renders them.
-- **Project favorites / starred** — the Asana `Project` schema has no `favorite` field; favorites are a separate resource. No `favorite` column.
+- **Project favorites / starred** — the Asana `Project` schema has no `favorite` field. Favourites live behind `GET /users/{user_gid}/favorites`, which returns a mixed resource list needing its own table. No `favorite` column in v1.
 - **Offline mutation queue** — mutations require connectivity; failures roll back with a toast.
 - **OAuth / multi-account** — PAT only, single account.
 - **Task delete, comment edit/delete** — no `CoreCommand` for these in v1.

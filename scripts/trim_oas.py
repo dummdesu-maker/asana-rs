@@ -25,7 +25,9 @@ except ImportError:  # pragma: no cover - environment guard
     sys.exit("PyYAML is required: pip install pyyaml")
 
 KEEP_PATHS = (
-    "/users/me",
+    # NOTE: Asana's OAS does not declare /users/me (it is runtime-only
+    # behaviour documented outside the schema). The client implements it by
+    # hand; codegen would not emit it.
     "/workspaces",
     "/workspaces/{workspace_gid}/users",
     "/workspaces/{workspace_gid}/projects",
@@ -59,6 +61,31 @@ def refs_of(node: Any) -> set[str]:
     return found
 
 
+
+def normalise_response_keys(paths: dict[str, Any]) -> None:
+    """OpenAPI requires string status codes.
+
+    The upstream Asana document writes them unquoted (~200:~), so YAML parses
+    them as integers. Left as-is, validators and generators reject the trimmed
+    document, so normalise every status key to a string in place.
+    """
+    for item in paths.values():
+        for operation in item.values():
+            if not isinstance(operation, dict):
+                continue
+            responses = operation.get("responses")
+            if not isinstance(responses, dict):
+                continue
+            operation["responses"] = {str(code): value for code, value in responses.items()}
+
+
+def _resolves(document: dict[str, Any], ref: str) -> bool:
+    try:
+        lookup(document, ref)
+    except (KeyError, TypeError, IndexError):
+        return False
+    return True
+
 def lookup(document: dict[str, Any], ref: str) -> Any:
     node: Any = document
     for part in ref.removeprefix("#/").split("/"):
@@ -81,6 +108,7 @@ def main() -> int:
         print(f"warning: paths not present in the source spec: {missing}", file=sys.stderr)
 
     kept_paths = {path: paths[path] for path in KEEP_PATHS if path in paths}
+    normalise_response_keys(kept_paths)
     pending: list[str] = sorted(refs_of(kept_paths))
     components: dict[str, dict[str, Any]] = {}
     seen: set[str] = set()
@@ -90,9 +118,13 @@ def main() -> int:
         if ref in seen:
             continue
         seen.add(ref)
-        node = lookup(document, ref)
-        section, name = ref.removeprefix("#/").split("/", 1)
-        components.setdefault(section, {})[name.split("/")[-1]] = node
+        parts = ref.removeprefix("#/").split("/")
+        if len(parts) < 3 or parts[0] != "components":
+            print(f"warning: skipping non-component reference {ref}", file=sys.stderr)
+            continue
+        group, name = parts[1], parts[2]
+        node = lookup(document, f"#/components/{group}/{name}")
+        components.setdefault(group, {})[name] = node
         pending.extend(sorted(refs_of(node) - seen))
 
     trimmed = {
@@ -102,6 +134,11 @@ def main() -> int:
         "paths": kept_paths,
         "components": components,
     }
+    unresolved = [ref for ref in refs_of(trimmed) if not _resolves(trimmed, ref)]
+    if unresolved:
+        print(f"error: {len(unresolved)} references do not resolve: {unresolved[:5]}", file=sys.stderr)
+        return 1
+
     target.write_text(
         yaml.safe_dump(trimmed, sort_keys=True, allow_unicode=True, width=100),
         encoding="utf-8",
