@@ -2,7 +2,8 @@
 
 use asana_app::AppShell;
 use asana_core::{
-    CoreEvent, CoreHandle, TaskDetail, TaskListItem, ToastLevel, UserSummary, ViewMode,
+    CoreEvent, CoreHandle, SectionSummary, TaskDetail, TaskListItem, ToastLevel, UserSummary,
+    ViewMode,
 };
 use gpui_kit::{
     AppContext as _, Bounds, Entity, Point, Size, TestAppContext, WindowBounds, WindowHandle,
@@ -281,6 +282,65 @@ fn a_late_detail_response_does_not_reopen_a_closed_drawer(cx: &mut TestAppContex
         None,
         "a stale response must not reopen the drawer"
     );
+}
+
+/// The authenticated shell paints indexes, chips and icons; the a11y tree is
+/// built during that paint, so a duplicate element id surfaces here.
+#[gpui_kit::test]
+fn the_authenticated_shell_renders_sections_and_rows(cx: &mut TestAppContext) {
+    let (window, shell) = open_shell(cx, fake_core());
+    apply(
+        cx,
+        window,
+        &shell,
+        CoreEvent::AuthSucceeded {
+            me: UserSummary {
+                gid: "u1".into(),
+                name: "Ada Lovelace".into(),
+                email: None,
+            },
+        },
+    );
+    apply(
+        cx,
+        window,
+        &shell,
+        CoreEvent::SnapshotLoaded {
+            workspaces: vec![asana_core::WorkspaceSummary {
+                gid: "w1".into(),
+                name: "Acme".into(),
+                is_organization: true,
+            }],
+            active_workspace_gid: Some("w1".into()),
+            projects: vec![asana_core::ProjectSummary {
+                gid: "p1".into(),
+                name: "Roadmap".into(),
+                color: None,
+                archived: false,
+            }],
+            users: vec![UserSummary {
+                gid: "u1".into(),
+                name: "Ada Lovelace".into(),
+                email: None,
+            }],
+            active_container_gid: Some("p1".into()),
+            view_id: 1,
+            sections: vec![SectionSummary {
+                gid: "s1".into(),
+                name: "To do".into(),
+                position: 0,
+            }],
+            tasks: vec![task("t1", "Ship it")],
+            searchable_tasks: Vec::new(),
+            view_mode: ViewMode::List,
+        },
+    );
+
+    cx.update_window(window.into(), |_, window, cx| {
+        shell.update(cx, |_view, cx| cx.notify());
+        window.refresh();
+    })
+    .expect("render the authenticated shell");
 }
 
 #[gpui_kit::test]

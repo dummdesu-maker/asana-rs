@@ -42,7 +42,9 @@ fn main() {
     let shell_core = core.detach();
 
     gpui_kit::application()
-        .with_assets(gpui_kit::assets::Assets)
+        // AllAssets carries the full Lucide catalog; `Assets` only has the
+        // default component subset, so most icons would 404 at runtime.
+        .with_assets(gpui_kit::assets::AllAssets)
         .run(move |cx| {
             gpui_kit::init(cx);
             Theme::change(ThemeMode::Dark, None, cx);
