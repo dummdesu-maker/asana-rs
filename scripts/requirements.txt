@@ -1,0 +1,2 @@
+# Tooling dependencies for the repository scripts (not shipped).
+pyyaml>=6.0

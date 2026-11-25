@@ -71,6 +71,24 @@ Seeding the startup fixture (Milestone 3 benchmark):
 python scripts/gen_fixture.py --out bench/asana_cache.db --tasks 10000
 ```
 
+## CI jobs
+
+| Job | Runs on | Purpose |
+|-----|---------|---------|
+| `check` | windows-latest, ubuntu-latest | `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` |
+| `oas-trim` | ubuntu-latest | trims the vendored OAS twice, asserts the outputs are byte-identical, validates the trimmed document, uploads it as an artifact |
+
+Local equivalents:
+
+```text
+cargo +stable-x86_64-pc-windows-gnu fmt --check          # drop the +suffix on MSVC/CI
+cargo +stable-x86_64-pc-windows-gnu clippy --workspace --all-targets -- -D warnings
+cargo +stable-x86_64-pc-windows-gnu test --workspace
+
+python -m pip install -r scripts/requirements.txt
+python scripts/trim_oas.py specs/asana_oas.yaml specs/asana_oas.trimmed.yaml
+```
+
 ## Environment note
 
 On this workstation, TLS handshakes from sandboxed shell processes fail with

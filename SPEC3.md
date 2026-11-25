@@ -494,6 +494,7 @@ Execute strictly in order. **Do not advance** until every check in the current g
 
 - Initialize git, `rust-toolchain.toml` (verified stable), workspace `Cargo.toml` (`resolver = "3"`), `.github/workflows/ci.yml`.
   - **CI matrix:** `windows-latest` plus `ubuntu-latest` (macOS optional). On Ubuntu install GPUI build dependencies first (`libxkbcommon-dev libwayland-dev libx11-dev libxcb1-dev libfontconfig1-dev libvulkan-dev libegl1-mesa-dev libssl-dev pkg-config python3`) and cache with `Swatinem/rust-cache@v2`. If GPUI linking is unstable on Linux runners, keep `asana-api` plus `asana-core` on both OSes and run `asana-app` checks on Windows only — state which in the workflow.
+  - **OAS reproducibility job:** a second job (`oas-trim`, `ubuntu-latest`) installs Python 3.12 plus `scripts/requirements.txt` (PyYAML), runs `scripts/trim_oas.py` twice and compares the outputs byte for byte, verifies the trimmed document (OpenAPI version present, `/events` retained, response codes are strings, the 412 response still carries `sync`, and the required schemas exist), then uploads the trimmed spec as a build artifact.
 - Vendor `specs/asana_oas.yaml` (pinned commit SHA, checksum, `specs/SOURCE.md`) and generate `crates/asana-api/src/generated/`.
 - Implement `AsanaClient`: typed `ApiError`, `SyncError::TokenExpired { fresh_token }`, semaphore (4) plus token bucket (100/min), 429 `Retry-After` with method-aware retry rules, `data`-enveloped writes, `limit=100` pagination, `opt_fields` presets, `move_task_to_section`.
 - **Gate**

@@ -44,3 +44,50 @@ jobs:
 
       - name: Test
         run: cargo test --workspace
+  oas-trim:
+    name: trim OAS (reproducible)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install PyYAML
+        run: python -m pip install --disable-pip-version-check -r scripts/requirements.txt
+
+      - name: Trim the vendored OAS twice and compare
+        run: |
+          set -euo pipefail
+          python scripts/trim_oas.py specs/asana_oas.yaml specs/asana_oas.trimmed.yaml
+          python scripts/trim_oas.py specs/asana_oas.yaml specs/asana_oas.trimmed.second.yaml
+          cmp specs/asana_oas.trimmed.yaml specs/asana_oas.trimmed.second.yaml
+
+      - name: Verify the trimmed document
+        run: |
+          python - specs/asana_oas.trimmed.yaml <<'PY'
+          import sys
+
+          import yaml
+
+          with open(sys.argv[1], encoding="utf-8") as handle:
+              doc = yaml.safe_load(handle)
+
+          assert doc.get("openapi"), "trimmed document lost its openapi version"
+          paths = doc["paths"]
+          assert "/events" in paths, "events path missing"
+          responses = paths["/events"]["get"]["responses"]
+          assert all(isinstance(code, str) for code in responses), "status codes must be strings"
+          assert "sync" in yaml.safe_dump(responses["412"]), "412 response lost its sync token"
+          schemas = doc["components"]["schemas"]
+          for name in ("TaskResponse", "EventResponse", "UserTaskListResponse", "ErrorResponse"):
+              assert name in schemas, f"missing schema: {name}"
+          print(f"ok: {len(paths)} paths, {len(schemas)} schemas")
+          PY
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: asana-oas-trimmed
+          path: specs/asana_oas.trimmed.yaml
+          if-no-files-found: error
