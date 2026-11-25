@@ -32,6 +32,12 @@ CREATE TABLE IF NOT EXISTS stories (gid TEXT PRIMARY KEY, task_gid TEXT NOT NULL
 CREATE INDEX IF NOT EXISTS idx_memberships_container_pos ON task_memberships(container_gid, section_gid, position);
 CREATE INDEX IF NOT EXISTS idx_tasks_assignee_completed ON tasks(assignee_gid, completed);
 CREATE INDEX IF NOT EXISTS idx_tasks_parent ON tasks(parent_gid);
+CREATE INDEX IF NOT EXISTS idx_projects_workspace ON projects(workspace_gid, archived);
+CREATE INDEX IF NOT EXISTS idx_sections_container_pos ON sections(container_gid, position);
+CREATE TABLE IF NOT EXISTS app_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS sync_tokens (resource_gid TEXT PRIMARY KEY, token TEXT NOT NULL, updated_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS pending_mutations (id INTEGER PRIMARY KEY, task_gid TEXT NOT NULL, op_json TEXT NOT NULL, created_at INTEGER NOT NULL);
+PRAGMA user_version = 1;
 """
 
 PROJECTS = 12
@@ -54,6 +60,15 @@ def main() -> int:
     connection = sqlite3.connect(out)
     connection.executescript(SCHEMA)
     connection.execute("PRAGMA journal_mode=WAL")
+    connection.execute(
+        "INSERT OR REPLACE INTO app_settings (key, value) VALUES ('last_workspace_gid', 'w1')",
+    )
+    connection.execute(
+        "INSERT OR REPLACE INTO app_settings (key, value) VALUES ('active_container_gid', 'p0')",
+    )
+    connection.execute(
+        "INSERT OR REPLACE INTO app_settings (key, value) VALUES ('view_mode', 'list')",
+    )
 
     connection.execute("INSERT INTO workspaces VALUES ('w1', 'Acme', 1)")
     connection.execute("INSERT INTO users VALUES ('u1', 'Ada Lovelace', 'ada@example.com')")

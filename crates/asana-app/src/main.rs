@@ -1,12 +1,25 @@
 //! `asana-rs` desktop entry point (SPEC3 section 5.1).
 
+use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Instant;
 
 use asana_app::AppShell;
 use asana_core::{CoreHandle, EngineConfig, KeyringTokenStore};
 use gpui_kit::*;
 
 fn main() {
+    let mut bench_startup = false;
+    let mut db_path: Option<PathBuf> = None;
+    let mut args = std::env::args().skip(1);
+    while let Some(argument) = args.next() {
+        match argument.as_str() {
+            "--bench-startup" => bench_startup = true,
+            "--db-path" => db_path = args.next().map(PathBuf::from),
+            other => eprintln!("ignoring unknown argument: {other}"),
+        }
+    }
+
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
@@ -14,22 +27,28 @@ fn main() {
         )
         .init();
 
-    let core = start_core();
+    let started = Instant::now();
+    let db_path = db_path.unwrap_or_else(asana_core::default_db_path);
+    let core = start_core(db_path);
 
     gpui_kit::application()
         .with_assets(gpui_kit::assets::Assets)
         .run(move |cx| {
             gpui_kit::init(cx);
             gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-                cx.new(|cx| AppShell::new(core, window, cx))
+                cx.new(|cx| {
+                    let mut shell = AppShell::new(core, window, cx);
+                    shell.set_bench_start(bench_startup.then_some(started));
+                    shell
+                })
             })
             .expect("Failed to open window");
         });
 }
 
 /// Starts the core engine on its own thread and returns a handle to it.
-fn start_core() -> CoreHandle {
-    let config = EngineConfig::new(asana_core::default_db_path());
+fn start_core(db_path: PathBuf) -> CoreHandle {
+    let config = EngineConfig::new(db_path);
     let store = Arc::new(KeyringTokenStore::new());
     asana_core::spawn(config, store).expect("could not start the core engine")
 }

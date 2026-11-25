@@ -1,0 +1,192 @@
+//! GPUI state tests for the shell (SPEC3 Milestone 3 gate).
+
+use asana_app::AppShell;
+use asana_core::{CoreEvent, CoreHandle, TaskListItem, ToastLevel, UserSummary, ViewMode};
+use gpui_kit::{
+    AppContext as _, Bounds, Entity, Point, Size, TestAppContext, WindowBounds, WindowHandle,
+    WindowOptions, base::Root, px,
+};
+
+fn fake_core() -> CoreHandle {
+    let (commands, _command_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (_event_tx, events) = async_channel::bounded(8);
+    CoreHandle { commands, events }
+}
+
+fn open_shell(cx: &mut TestAppContext, core: CoreHandle) -> (WindowHandle<Root>, Entity<AppShell>) {
+    cx.update(|cx| {
+        // The component layer must be initialised before a window can render
+        // theme, notifications or dialogs.
+        gpui_kit::init(cx);
+        let bounds = Bounds {
+            origin: Point::default(),
+            size: Size {
+                width: px(900.),
+                height: px(600.),
+            },
+        };
+        let (window, shell) = gpui_kit::open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                ..Default::default()
+            },
+            cx,
+            |window, cx| cx.new(|cx| AppShell::new(core, window, cx)),
+        )
+        .expect("open test window");
+        (window.downcast::<Root>().expect("Base Root"), shell)
+    })
+}
+
+fn apply(
+    cx: &mut TestAppContext,
+    window: WindowHandle<Root>,
+    shell: &Entity<AppShell>,
+    event: CoreEvent,
+) {
+    cx.update_window(window.into(), |_, _window, cx| {
+        shell.update(cx, |view, cx| view.handle_event(event, cx))
+    })
+    .expect("apply event");
+}
+
+fn task(gid: &str, name: &str) -> TaskListItem {
+    TaskListItem {
+        gid: gid.to_string(),
+        name: name.to_string(),
+        completed: false,
+        due_on: None,
+        due_at: None,
+        overdue: false,
+        assignee_name: None,
+        num_subtasks: 0,
+        section_gid: None,
+        position: 0,
+        modified_at: None,
+        sync_pending: false,
+    }
+}
+
+#[gpui_kit::test]
+fn auth_events_move_the_shell_between_gate_and_workspace(cx: &mut TestAppContext) {
+    let (window, shell) = open_shell(cx, fake_core());
+
+    let authenticated = shell.update(cx, |view, _| view.authenticated());
+    assert!(!authenticated, "the shell starts on the auth gate");
+
+    apply(
+        cx,
+        window,
+        &shell,
+        CoreEvent::AuthSucceeded {
+            me: UserSummary {
+                gid: "u1".into(),
+                name: "Ada".into(),
+                email: None,
+            },
+        },
+    );
+    assert!(
+        shell.update(cx, |view, _| view.authenticated()),
+        "a successful sign-in clears the gate"
+    );
+
+    apply(
+        cx,
+        window,
+        &shell,
+        CoreEvent::AuthRequired {
+            reason: Some("token revoked".into()),
+        },
+    );
+    assert!(
+        !shell.update(cx, |view, _| view.authenticated()),
+        "a rejected token returns to the gate"
+    );
+}
+
+#[gpui_kit::test]
+fn stale_view_tasks_events_are_dropped(cx: &mut TestAppContext) {
+    let (window, shell) = open_shell(cx, fake_core());
+
+    shell.update(cx, |view, _| {
+        view.set_test_state(2, vec![task("t-current", "Current task")]);
+    });
+
+    // An older selection result must not replace the current one.
+    apply(
+        cx,
+        window,
+        &shell,
+        CoreEvent::ViewTasksLoaded {
+            view_id: 1,
+            container_gid: "p1".into(),
+            sections: Vec::new(),
+            tasks: vec![task("t-stale", "Stale task")],
+            from_cache: false,
+        },
+    );
+    assert_eq!(
+        shell.update(cx, |view, _| view.task_names()),
+        vec!["Current task".to_string()],
+        "stale view_id must be ignored"
+    );
+
+    // A newer selection is applied.
+    apply(
+        cx,
+        window,
+        &shell,
+        CoreEvent::ViewTasksLoaded {
+            view_id: 3,
+            container_gid: "p1".into(),
+            sections: Vec::new(),
+            tasks: vec![task("t-fresh", "Fresh task")],
+            from_cache: false,
+        },
+    );
+    assert_eq!(
+        shell.update(cx, |view, _| view.task_names()),
+        vec!["Fresh task".to_string()]
+    );
+    assert_eq!(shell.update(cx, |view, _| view.current_view_id()), 3);
+}
+
+#[gpui_kit::test]
+fn toasts_and_mode_changes_are_applied(cx: &mut TestAppContext) {
+    let (window, shell) = open_shell(cx, fake_core());
+
+    apply(
+        cx,
+        window,
+        &shell,
+        CoreEvent::Toast {
+            level: ToastLevel::Error,
+            message: "could not save".into(),
+        },
+    );
+    apply(
+        cx,
+        window,
+        &shell,
+        CoreEvent::SnapshotLoaded {
+            workspaces: Vec::new(),
+            active_workspace_gid: None,
+            projects: Vec::new(),
+            users: Vec::new(),
+            active_container_gid: None,
+            view_id: 0,
+            sections: Vec::new(),
+            tasks: Vec::new(),
+            searchable_tasks: Vec::new(),
+            view_mode: ViewMode::Board,
+        },
+    );
+
+    // Rendering after the events must not panic.
+    cx.update_window(window.into(), |_, window, cx| {
+        shell.update(cx, |_view, cx| cx.notify());
+        window.refresh();
+    })
+    .expect("render after events");
+}

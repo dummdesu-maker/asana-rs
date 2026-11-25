@@ -284,6 +284,8 @@ dependencies = [
  "async-channel",
  "chrono",
  "gpui-kit",
+ "sysinfo",
+ "tokio",
  "tracing",
  "tracing-subscriber",
 ]

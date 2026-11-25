@@ -1,8 +1,11 @@
-//! The three-pane workspace shell: auth gate, sidebar and task list.
+//! The three-pane workspace shell: auth gate, sidebar and virtualized task list.
 //!
 //! The shell owns no domain logic. It sends [`asana_core::CoreCommand`]s and
 //! renders whatever [`asana_core::CoreEvent`]s arrive, filtering stale
 //! selections by `view_id`.
+
+use std::rc::Rc;
+use std::time::Instant;
 
 use asana_core::{
     CoreCommand, CoreEvent, CoreHandle, ProjectSummary, SectionSummary, TaskListItem, ToastLevel,
@@ -14,11 +17,17 @@ use gpui_kit::component::{
     h_flex,
     input::{Input, InputState},
     label::Label,
-    scroll::ScrollableElement as _,
     sidebar::{Sidebar, SidebarFooter, SidebarGroup, SidebarHeader, SidebarMenu, SidebarMenuItem},
-    v_flex,
+    v_flex, v_virtual_list,
 };
 use gpui_kit::*;
+
+/// One flattened row of the center list: a section header or a task.
+#[derive(Clone)]
+enum Row {
+    Section { gid: String, name: String },
+    Task(TaskListItem),
+}
 
 /// Root view of the application.
 pub struct AppShell {
@@ -37,6 +46,10 @@ pub struct AppShell {
     syncing: bool,
     status: Option<(ToastLevel, String)>,
     view_id: u64,
+    rows: Vec<Row>,
+    row_sizes: Rc<Vec<Size<Pixels>>>,
+    bench_start: Option<Instant>,
+    bench_reported: bool,
     _pump: Task<()>,
 }
 
@@ -77,8 +90,46 @@ impl AppShell {
             syncing: false,
             status: None,
             view_id: 0,
+            rows: Vec::new(),
+            row_sizes: Rc::new(Vec::new()),
+            bench_start: None,
+            bench_reported: false,
             _pump: pump,
         }
+    }
+
+    /// Enables `--bench-startup` reporting from this instant.
+    pub fn set_bench_start(&mut self, start: Option<Instant>) {
+        self.bench_start = start;
+    }
+
+    /// Whether the auth gate has been cleared.
+    pub fn authenticated(&self) -> bool {
+        self.authenticated
+    }
+
+    /// Titles currently rendered in the center list.
+    pub fn task_names(&self) -> Vec<String> {
+        self.tasks.iter().map(|task| task.name.clone()).collect()
+    }
+
+    /// Current selection generation.
+    pub fn current_view_id(&self) -> u64 {
+        self.view_id
+    }
+
+    /// Applies one core event (also used by UI tests).
+    #[doc(hidden)]
+    pub fn handle_event(&mut self, event: CoreEvent, cx: &mut Context<Self>) {
+        self.apply(event, cx);
+    }
+
+    /// Seeds list state without going through the core (UI tests only).
+    #[doc(hidden)]
+    pub fn set_test_state(&mut self, view_id: u64, tasks: Vec<TaskListItem>) {
+        self.view_id = view_id;
+        self.tasks = tasks;
+        self.rebuild_rows();
     }
 
     fn send(&self, command: CoreCommand) {
@@ -117,6 +168,7 @@ impl AppShell {
                 self.sections = sections;
                 self.tasks = tasks;
                 self.view_mode = view_mode;
+                self.rebuild_rows();
             }
             CoreEvent::WorkspaceDataUpdated {
                 workspace_gid: _,
@@ -141,18 +193,26 @@ impl AppShell {
                 if !from_cache {
                     self.syncing = false;
                 }
+                self.rebuild_rows();
             }
             CoreEvent::TaskUpdated { task, detail: _ } => {
                 self.replace_task(task);
             }
             CoreEvent::TaskCreated { task, .. } => {
                 self.tasks.push(task);
+                self.rebuild_rows();
             }
             CoreEvent::TempIdReplaced { temp_gid, gid } => {
-                self.replace_gid(&temp_gid, &gid);
+                for task in &mut self.tasks {
+                    if task.gid == temp_gid {
+                        task.gid = gid.clone();
+                    }
+                }
+                self.rebuild_rows();
             }
             CoreEvent::TaskDeleted { task_gid } => {
                 self.tasks.retain(|task| task.gid != task_gid);
+                self.rebuild_rows();
             }
             CoreEvent::TaskDetailLoaded { .. } | CoreEvent::StoryAdded { .. } => {}
             CoreEvent::SyncStateChanged { syncing, .. } => {
@@ -170,14 +230,40 @@ impl AppShell {
         } else if self.active_container.is_some() {
             self.tasks.push(task);
         }
+        self.rebuild_rows();
     }
 
-    fn replace_gid(&mut self, temp_gid: &str, gid: &str) {
-        for task in &mut self.tasks {
-            if task.gid == temp_gid {
-                task.gid = gid.to_string();
+    fn rebuild_rows(&mut self) {
+        let mut rows: Vec<Row> = Vec::new();
+        for section in &self.sections {
+            rows.push(Row::Section {
+                gid: section.gid.clone(),
+                name: section.name.clone(),
+            });
+            for task in self
+                .tasks
+                .iter()
+                .filter(|task| task.section_gid.as_deref() == Some(section.gid.as_str()))
+            {
+                rows.push(Row::Task(task.clone()));
             }
         }
+        for task in self.tasks.iter().filter(|task| task.section_gid.is_none()) {
+            rows.push(Row::Task(task.clone()));
+        }
+
+        self.row_sizes = Rc::new(
+            rows.iter()
+                .map(|row| Size {
+                    width: px(1200.),
+                    height: match row {
+                        Row::Section { .. } => px(34.),
+                        Row::Task(_) => px(30.),
+                    },
+                })
+                .collect(),
+        );
+        self.rows = rows;
     }
 
     fn connect(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
@@ -217,17 +303,14 @@ impl AppShell {
         let Some(container) = &self.active_container else {
             return "Select a project".to_string();
         };
-        if let Some(project) = self
-            .projects
+        self.projects
             .iter()
             .find(|project| &project.gid == container)
-        {
-            return project.name.clone();
-        }
-        "My Tasks".to_string()
+            .map(|project| project.name.clone())
+            .unwrap_or_else(|| "My Tasks".to_string())
     }
 
-    fn render_auth_gate(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_auth_gate(&self, cx: &mut Context<Self>) -> AnyElement {
         let message = self
             .pat_error
             .clone()
@@ -251,34 +334,18 @@ impl AppShell {
                     })
                     .on_click(cx.listener(|this, _, window, cx| this.connect(window, cx))),
             )
+            .into_any_element()
     }
 
-    fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut sidebar = Sidebar::<SidebarGroup<SidebarMenu>>::new("sidebar")
-            .header(SidebarHeader::new().child(Label::new("asana-rs")))
-            .child(
-                SidebarGroup::<SidebarMenu>::new("Workspace").child(
-                    SidebarMenu::new().child(SidebarMenuItem::new(
-                        self.workspaces
-                            .iter()
-                            .find(|workspace| {
-                                Some(&workspace.gid) == self.active_workspace.as_ref()
-                            })
-                            .map(|workspace| workspace.name.clone())
-                            .unwrap_or_else(|| "No workspace".to_string()),
-                    )),
-                ),
-            )
-            .child(
-                SidebarGroup::<SidebarMenu>::new("Navigate").child(
-                    SidebarMenu::new().child(
-                        SidebarMenuItem::new("My Tasks")
-                            .on_click(cx.listener(|this, _, _, cx| this.select_my_tasks(cx))),
-                    ),
-                ),
-            );
+    fn render_sidebar(&self, cx: &mut Context<Self>) -> AnyElement {
+        let workspace_name = self
+            .workspaces
+            .iter()
+            .find(|workspace| Some(&workspace.gid) == self.active_workspace.as_ref())
+            .map(|workspace| workspace.name.clone())
+            .unwrap_or_else(|| "No workspace".to_string());
 
-        let projects: Vec<_> = self
+        let projects: Vec<SidebarMenuItem> = self
             .projects
             .iter()
             .map(|project| {
@@ -289,59 +356,47 @@ impl AppShell {
             })
             .collect();
 
-        sidebar = sidebar.child(
-            SidebarGroup::<SidebarMenu>::new("Projects")
-                .child(SidebarMenu::new().children(projects)),
-        );
-
-        sidebar.footer(SidebarFooter::new().child(Label::new(if self.syncing {
-            "Syncing..."
-        } else {
-            "Up to date"
-        })))
+        Sidebar::<SidebarGroup<SidebarMenu>>::new("sidebar")
+            .header(SidebarHeader::new().child(Label::new("asana-rs")))
+            .child(
+                SidebarGroup::<SidebarMenu>::new("Workspace")
+                    .child(SidebarMenu::new().child(SidebarMenuItem::new(workspace_name))),
+            )
+            .child(
+                SidebarGroup::<SidebarMenu>::new("Navigate").child(
+                    SidebarMenu::new().child(
+                        SidebarMenuItem::new("My Tasks")
+                            .on_click(cx.listener(|this, _, _, cx| this.select_my_tasks(cx))),
+                    ),
+                ),
+            )
+            .child(
+                SidebarGroup::<SidebarMenu>::new("Projects")
+                    .child(SidebarMenu::new().children(projects)),
+            )
+            .footer(SidebarFooter::new().child(Label::new(if self.syncing {
+                "Syncing..."
+            } else {
+                "Up to date"
+            })))
+            .into_any_element()
     }
 
-    fn render_list(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut rows: Vec<AnyElement> = Vec::new();
-
-        for section in &self.sections {
-            rows.push(
-                div()
-                    .id(ElementId::Name(format!("section-{}", section.gid).into()))
-                    .pt_2()
-                    .child(Label::new(section.name.clone()))
-                    .into_any_element(),
-            );
-
-            for task in self
-                .tasks
-                .iter()
-                .filter(|task| task.section_gid.as_deref() == Some(section.gid.as_str()))
-            {
+    fn render_row(&mut self, index: usize, cx: &mut Context<Self>) -> AnyElement {
+        match self.rows.get(index).cloned() {
+            Some(Row::Section { gid, name }) => div()
+                .id(ElementId::Name(format!("section-{gid}").into()))
+                .pt_2()
+                .child(Label::new(name))
+                .into_any_element(),
+            Some(Row::Task(task)) => {
                 let gid = task.gid.clone();
                 let completed = task.completed;
-                rows.push(
-                    self.render_task_row(task, gid, completed, cx)
-                        .into_any_element(),
-                );
+                self.render_task_row(&task, gid, completed, cx)
+                    .into_any_element()
             }
+            None => div().into_any_element(),
         }
-
-        let unsectioned: Vec<&TaskListItem> = self
-            .tasks
-            .iter()
-            .filter(|task| task.section_gid.is_none())
-            .collect();
-        for task in unsectioned {
-            let gid = task.gid.clone();
-            let completed = task.completed;
-            rows.push(
-                self.render_task_row(task, gid, completed, cx)
-                    .into_any_element(),
-            );
-        }
-
-        v_flex().size_full().gap_1().p_4().children(rows)
     }
 
     fn render_task_row(
@@ -350,7 +405,7 @@ impl AppShell {
         gid: String,
         completed: bool,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    ) -> AnyElement {
         h_flex()
             .id(ElementId::Name(format!("task-{}", task.gid).into()))
             .gap_2()
@@ -376,9 +431,71 @@ impl AppShell {
                     .clone()
                     .map(|assignee| Label::new(assignee).into_any_element()),
             )
+            .into_any_element()
     }
 
-    fn render_main(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_list(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        if self.rows.is_empty() {
+            return div()
+                .size_full()
+                .items_center()
+                .justify_center()
+                .child(Label::new("No tasks cached yet"))
+                .into_any_element();
+        }
+
+        let row_sizes = self.row_sizes.clone();
+        div()
+            .flex_1()
+            .size_full()
+            .overflow_hidden()
+            .child(
+                v_virtual_list(
+                    cx.entity(),
+                    "task-rows",
+                    row_sizes,
+                    |shell, range, _, cx| {
+                        range
+                            .map(|index| shell.render_row(index, cx))
+                            .collect::<Vec<_>>()
+                    },
+                )
+                .size_full(),
+            )
+            .into_any_element()
+    }
+
+    fn maybe_report_bench(&mut self) {
+        if self.bench_reported {
+            return;
+        }
+        let Some(start) = self.bench_start else {
+            return;
+        };
+        if self.tasks.is_empty() {
+            return;
+        }
+
+        self.bench_reported = true;
+        let elapsed = start.elapsed();
+        let rss_mib = current_rss_mib();
+        match rss_mib {
+            Some(rss) => println!(
+                "bench-startup: {:.1} ms to first painted task list, {:.1} MiB RSS, {} tasks",
+                elapsed.as_secs_f64() * 1000.0,
+                rss,
+                self.tasks.len()
+            ),
+            None => println!(
+                "bench-startup: {:.1} ms to first painted task list, {} tasks",
+                elapsed.as_secs_f64() * 1000.0,
+                self.tasks.len()
+            ),
+        }
+        std::process::exit(0);
+    }
+
+    fn render_main(&mut self, cx: &mut Context<Self>) -> AnyElement {
         v_flex()
             .size_full()
             .child(
@@ -398,15 +515,11 @@ impl AppShell {
                             })),
                     ),
             )
-            .child(
-                div()
-                    .flex_1()
-                    .overflow_y_scrollbar()
-                    .child(self.render_list(cx)),
-            )
+            .child(self.render_list(cx))
+            .into_any_element()
     }
 
-    fn render_status(&self) -> impl IntoElement {
+    fn render_status(&self) -> AnyElement {
         match &self.status {
             Some((level, message)) => h_flex()
                 .p_2()
@@ -419,16 +532,31 @@ impl AppShell {
 
 impl Render for AppShell {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.maybe_report_bench();
+
         if !self.authenticated {
-            return self.render_auth_gate(cx).into_any_element();
+            return self.render_auth_gate(cx);
         }
+
+        let sidebar = self.render_sidebar(cx);
+        let main = self.render_main(cx);
+        let status = self.render_status();
 
         div()
             .size_full()
             .flex()
-            .child(div().w(px(260.0)).h_full().child(self.render_sidebar(cx)))
-            .child(div().flex_1().h_full().child(self.render_main(cx)))
-            .child(self.render_status())
+            .child(div().w(px(260.0)).h_full().child(sidebar))
+            .child(div().flex_1().h_full().child(main))
+            .child(status)
             .into_any_element()
     }
+}
+
+/// Resident set size of this process in MiB, when the platform reports it.
+fn current_rss_mib() -> Option<f64> {
+    let pid = sysinfo::get_current_pid().ok()?;
+    let mut system = sysinfo::System::new();
+    system.refresh_processes(sysinfo::ProcessesToUpdate::Some(&[pid]));
+    let process = system.process(pid)?;
+    Some(process.memory() as f64 / (1024.0 * 1024.0))
 }
