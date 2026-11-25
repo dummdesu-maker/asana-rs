@@ -12,7 +12,7 @@ use gpui_kit::{
 fn fake_core() -> CoreHandle {
     let (commands, _command_rx) = tokio::sync::mpsc::unbounded_channel();
     let (_event_tx, events) = async_channel::bounded(8);
-    CoreHandle { commands, events }
+    CoreHandle::new_detached(commands, events)
 }
 
 fn open_shell(cx: &mut TestAppContext, core: CoreHandle) -> (WindowHandle<Root>, Entity<AppShell>) {

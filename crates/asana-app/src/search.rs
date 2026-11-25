@@ -72,11 +72,13 @@ fn score_ascii(query: &[char], candidate: &str) -> Option<u32> {
 }
 
 /// Indices of `candidates` that match `query`, best first.
-pub fn rank(query: &str, candidates: &[String]) -> Vec<usize> {
+pub fn rank<T: AsRef<str>>(query: &str, candidates: &[T]) -> Vec<usize> {
     let mut matches: Vec<(u32, usize)> = candidates
         .iter()
         .enumerate()
-        .filter_map(|(index, candidate)| score(query, candidate).map(|score| (score, index)))
+        .filter_map(|(index, candidate)| {
+            score(query, candidate.as_ref()).map(|score| (score, index))
+        })
         .collect();
     matches.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
     matches.into_iter().map(|(_, index)| index).collect()

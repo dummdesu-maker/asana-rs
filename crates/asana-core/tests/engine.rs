@@ -43,6 +43,16 @@ fn collect(rx: &async_channel::Receiver<CoreEvent>) -> Vec<CoreEvent> {
     events
 }
 
+async fn event_calls(server: &MockServer) -> usize {
+    server
+        .received_requests()
+        .await
+        .expect("requests")
+        .iter()
+        .filter(|request| request.url.path() == "/events")
+        .count()
+}
+
 async fn mount_bootstrap(server: &MockServer) {
     Mock::given(method("GET"))
         .and(path("/users/me"))
@@ -524,4 +534,43 @@ async fn a_story_event_refreshes_the_open_comment_feed() {
             .any(|story| story.text_md.contains("brand new")),
         "the new comment must reach the drawer: {refreshed:?}"
     );
+}
+/// A late command must not take over the container while being stamped with
+/// the newer generation, or the UI would accept data for the wrong project.
+#[tokio::test]
+async fn a_stale_project_selection_is_dropped() {
+    let server = MockServer::start().await;
+    mount_bootstrap(&server).await;
+    mount_initial_sync_token(&server, "tok1").await;
+
+    let (mut engine, rx) = engine(&server);
+    bootstrap_into_project(&mut engine, &rx).await;
+
+    engine
+        .handle(CoreCommand::SelectProject {
+            view_id: 0,
+            project_gid: "p-other".into(),
+        })
+        .await;
+    collect(&rx);
+
+    assert!(
+        matches!(engine.container(), Some(asana_core::Container::Project { gid }) if gid == "p1"),
+        "the stale command must not replace the container"
+    );
+}
+
+#[tokio::test]
+async fn refocusing_does_not_poll_before_the_interval() {
+    let server = MockServer::start().await;
+    mount_bootstrap(&server).await;
+    mount_initial_sync_token(&server, "tok1").await;
+
+    let (mut engine, rx) = engine(&server);
+    bootstrap_into_project(&mut engine, &rx).await;
+    let before = event_calls(&server).await;
+
+    // The refresh just recorded a successful sync, so a refocus is too early.
+    engine.handle(CoreCommand::SetWindowFocused(true)).await;
+    assert_eq!(before, event_calls(&server).await);
 }

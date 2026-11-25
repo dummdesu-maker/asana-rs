@@ -37,21 +37,46 @@ fn main() {
         return;
     }
     let core = start_core(db_path);
+    // The shell gets a channel-only handle; this one owns the thread so the
+    // checkpoint in SPEC3 section 5.1 can be awaited after the window closes.
+    let shell_core = core.detach();
 
     gpui_kit::application()
         .with_assets(gpui_kit::assets::Assets)
         .run(move |cx| {
             gpui_kit::init(cx);
             Theme::change(ThemeMode::Dark, None, cx);
-            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+            let window_options = WindowOptions {
+                window_bounds: Some(WindowBounds::centered(
+                    None,
+                    Size {
+                        width: px(1280.),
+                        height: px(800.),
+                    },
+                    cx,
+                )),
+                window_min_size: Some(Size {
+                    width: px(900.),
+                    height: px(600.),
+                }),
+                titlebar: Some(TitlebarOptions {
+                    title: Some("Asana".into()),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            };
+            gpui_kit::open_window(window_options, cx, |window, cx| {
                 cx.new(|cx| {
-                    let mut shell = AppShell::new(core, window, cx);
+                    let mut shell = AppShell::new(shell_core, window, cx);
                     shell.set_bench_start(bench_startup.then_some(started));
                     shell
                 })
             })
             .expect("Failed to open window");
         });
+
+    // The window loop is over: let the core checkpoint and exit.
+    core.join();
 }
 
 /// Starts the core engine on its own thread and returns a handle to it.

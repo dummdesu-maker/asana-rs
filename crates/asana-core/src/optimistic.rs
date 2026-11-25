@@ -17,6 +17,8 @@ pub enum InverseOp {
         due_at: Option<String>,
         assignee_gid: Option<String>,
         assignee_name: Option<String>,
+        notes: Option<String>,
+        html_notes: Option<String>,
         notes_md: Option<String>,
         modified_at: Option<String>,
     },

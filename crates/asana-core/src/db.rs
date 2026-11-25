@@ -16,7 +16,10 @@ use crate::protocol::{
 use crate::timeutil::is_overdue_at;
 
 /// Current schema version written into `PRAGMA user_version`.
-pub const SCHEMA_VERSION: i64 = 1;
+pub const SCHEMA_VERSION: i64 = 2;
+
+/// The plain-text and HTML notes stored for a task.
+pub type StoredNotes = (Option<String>, Option<String>);
 
 /// Failures of the local cache.
 #[derive(Debug, thiserror::Error)]
@@ -164,6 +167,16 @@ impl Db {
                  CREATE INDEX idx_tasks_assignee_completed ON tasks(assignee_gid, completed);
                  CREATE INDEX idx_stories_task_created ON stories(task_gid, created_at);
                  PRAGMA user_version = 1;
+                 COMMIT;",
+            )?;
+        }
+        if version < 2 {
+            // SPEC3 section 4.1: pending rows are probed on every start.
+            self.conn.execute_batch(
+                "BEGIN;
+                 CREATE INDEX IF NOT EXISTS idx_tasks_sync_pending
+                     ON tasks(sync_pending) WHERE sync_pending = 1;
+                 PRAGMA user_version = 2;
                  COMMIT;",
             )?;
         }
@@ -804,6 +817,31 @@ impl Db {
         }))
     }
 
+    /// The plain-text and HTML notes stored for a task, used by the
+    /// optimistic layer to snapshot everything a notes edit can overwrite.
+    pub fn task_notes(&self, task_gid: &str) -> Result<Option<StoredNotes>, DbError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT notes, html_notes FROM tasks WHERE gid = ?1",
+                params![task_gid],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?)
+    }
+
+    /// The workspace a cached project belongs to.
+    pub fn project_workspace(&self, project_gid: &str) -> Result<Option<String>, DbError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT workspace_gid FROM projects WHERE gid = ?1",
+                params![project_gid],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
     /// Writes the notes of a task from the optimistic layer.
     pub fn set_task_notes(
         &self,
@@ -1171,13 +1209,18 @@ impl Db {
                 due_at,
                 assignee_gid,
                 assignee_name,
+                notes,
+                html_notes,
                 notes_md,
                 modified_at,
             } => {
                 self.conn.execute(
                     "UPDATE tasks SET name = ?2, completed = ?3, due_on = ?4, due_at = ?5,
                             assignee_gid = ?6, assignee_name = ?7,
-                            notes_md = COALESCE(?8, notes_md), modified_at = ?9, sync_pending = 0
+                            notes = COALESCE(?8, notes),
+                            html_notes = COALESCE(?9, html_notes),
+                            notes_md = COALESCE(?10, notes_md), modified_at = ?11,
+                            sync_pending = 0
                      WHERE gid = ?1",
                     params![
                         gid,
@@ -1187,6 +1230,8 @@ impl Db {
                         due_at,
                         assignee_gid,
                         assignee_name,
+                        notes,
+                        html_notes,
                         notes_md,
                         modified_at
                     ],

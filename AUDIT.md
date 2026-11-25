@@ -196,10 +196,24 @@ Each item below is fixed, with a regression test where the bug was behavioural.
 | Test mock | `failed_toggle_rolls_back_and_reports_a_toast` now mocks `PUT`, so it exercises the real `400 -> InvalidRequest` rollback path again. |
 | Docs | README test counts (46), the two stale "still open" lists, the section-picker wording and the test name corrected. |
 
+
+### Batch 2 — polling, crash honesty, window and shutdown
+
+| Audit item | Fix |
+|------------|-----|
+| P2-11 rollback columns | `InverseOp::RestoreTask` now carries `notes` and `html_notes`, and `apply_inverse` restores all three notes columns. Test `rolling_back_a_notes_edit_restores_the_stored_text`. |
+| P2-13 palette churn | `search::rank` is generic over `AsRef<str>`, so the palette ranks borrowed names instead of cloning every title per keystroke. |
+| P2-16 refocus polling | Refocus polls only when `poll_interval` has elapsed. Test `refocusing_does_not_poll_before_the_interval`. |
+| P2-17 jitter | The core loop uses a re-armed jittered deadline (+/-10%, `sync::jittered_interval`) instead of a fixed ticker. Test `poll_jitter_stays_within_ten_percent`. |
+| P2-18 missing index | Schema v2 adds `idx_tasks_sync_pending`; the migration test asserts version 2 and the index. |
+| P2-19 workspace persistence | Selecting a project or My Tasks now resolves the workspace and writes `last_workspace_gid`, so the next launch has users and projects. |
+| P2-20 stale stamping | `SelectProject`/`SelectMyTasks` drop a `view_id` older than the current one instead of rebinding the container. Test `a_stale_project_selection_is_dropped`. |
+| SPEC 5.1 window | 1280x800 centered, 900x600 minimum, title "Asana". |
+| SPEC 5.1 shutdown | The shell sends `Shutdown` when dropped; `CoreHandle::join` sends it and waits for the core thread, so `PRAGMA wal_checkpoint(TRUNCATE)` actually runs before exit. |
 ### Still open
 
-- **P2 (latent/perf):** blocking core loop (audit item 15), refocus polling without the 60 s guard, no jitter, missing `idx_tasks_sync_pending`, `last_workspace_gid` never written, `apply_inverse` not restoring `notes`/`html_notes`, unverified `projects` on subtask creation, palette and `rebuild_rows` allocation churn, and `select_project` stamping a stale command with the newer `view_id` (item 20).
-- **P3 (spec gaps):** window title/size/icon, graceful shutdown, bench skipping network, workspace switcher, "+ Add Task" and `N`, `Resizable` drawer, `due_at` path, palette via `component::command`, overdue badge/assignee pill/subtask count, sync progress, generated types, `nucleo-matcher`, refetch-on-Init, `last_container_gid` key name, release-build CI job.
+- **P2 (latent/perf):** the blocking core loop (item 15) is the one design item deliberately deferred: it needs the mutation path split into prepare/await/outcome with per-task sequencing, which is a refactor of its own rather than a patch. Still open with it: unverified `projects` on subtask creation (item 12) and `rebuild_rows` cloning every row per event (item 14).
+- **P3 (spec gaps):** app icon, bench skipping network, workspace switcher, "+ Add Task" and `N`, `Resizable` drawer, `due_at` path, palette via `component::command`, overdue badge/assignee pill/subtask count, sync progress, generated types, `nucleo-matcher`, refetch-on-Init, `last_container_gid` key name, release-build CI job.
 - **Dead surface kept on purpose:** `DueUpdate::DateTime`, `SyncStateChanged.progress` and `SelectWorkspace` are unreachable *today* but are required by SPEC3, so they stay until the UI that consumes them lands.
 
 ## Suggested fix order

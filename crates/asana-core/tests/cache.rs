@@ -5,8 +5,10 @@ use asana_api::{Project, Section, Story, Task, User, Workspace};
 use asana_core::db::Db;
 use asana_core::markdown::{html_to_markdown, notes_to_markdown};
 use asana_core::optimistic::{EchoRegistry, InverseOp, OptimisticQueue};
-use asana_core::sync::{classify, needs_full_refresh, token_is_stale};
+use asana_core::sync::{classify, jittered_interval, needs_full_refresh, token_is_stale};
 use asana_core::timeutil::is_overdue_at;
+use std::time::Duration;
+
 use chrono::{NaiveDate, TimeZone, Utc};
 use serde_json::json;
 
@@ -38,7 +40,18 @@ fn migration_is_idempotent_and_versioned() {
         .connection()
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .expect("version");
-    assert_eq!(version, 1);
+    assert_eq!(version, 2);
+
+    let index: i64 = db
+        .connection()
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index'
+             AND name = 'idx_tasks_sync_pending'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("index lookup");
+    assert_eq!(index, 1, "migration 2 adds the pending-row index");
 }
 
 #[test]
@@ -252,6 +265,8 @@ fn optimistic_queue_preserves_order_and_cascades_on_failure() {
             due_at: None,
             assignee_gid: None,
             assignee_name: None,
+            notes: None,
+            html_notes: None,
             notes_md: None,
             modified_at: None,
         },
@@ -333,4 +348,59 @@ fn sync_token_expiry_uses_the_configured_ttl() {
     let ttl = asana_core::sync::DEFAULT_TOKEN_TTL;
     assert!(!token_is_stale(now - 60, now, ttl));
     assert!(token_is_stale(now - ttl.as_secs() as i64 - 1, now, ttl));
+}
+
+/// A rolled-back notes edit must restore the plain-text column too, not only
+/// the Markdown copy that happens to be what the drawer renders.
+#[test]
+fn rolling_back_a_notes_edit_restores_the_stored_text() {
+    let mut db = Db::open_in_memory().expect("db");
+    db.upsert_task(&task(json!({
+        "gid": "t1",
+        "name": "Ship it",
+        "notes": "original body",
+        "memberships": [{ "project": { "gid": "p1" } }]
+    })))
+    .expect("upsert");
+
+    db.set_task_notes("t1", Some("edited body"), None)
+        .expect("optimistic write");
+    assert_eq!(
+        db.task_notes("t1").expect("notes").expect("row"),
+        (Some("edited body".to_string()), None)
+    );
+
+    db.apply_inverse(&InverseOp::RestoreTask {
+        gid: "t1".into(),
+        name: "Ship it".into(),
+        completed: false,
+        due_on: None,
+        due_at: None,
+        assignee_gid: None,
+        assignee_name: None,
+        notes: Some("original body".into()),
+        html_notes: None,
+        notes_md: Some("original body".into()),
+        modified_at: None,
+    })
+    .expect("rollback");
+
+    assert_eq!(
+        db.task_notes("t1").expect("notes").expect("row").0,
+        Some("original body".to_string()),
+        "the plain-text notes column must roll back with the Markdown copy"
+    );
+    let detail = db.task_detail("t1", None).expect("detail").expect("row");
+    assert_eq!(detail.notes_md, "original body");
+}
+
+#[test]
+fn poll_jitter_stays_within_ten_percent() {
+    let base = asana_core::sync::DEFAULT_POLL_INTERVAL;
+    for entropy in 0..500u64 {
+        let jittered = jittered_interval(base, entropy);
+        assert!(jittered > base.mul_f64(0.89), "too short: {jittered:?}");
+        assert!(jittered < base.mul_f64(1.11), "too long: {jittered:?}");
+    }
+    assert_eq!(jittered_interval(Duration::ZERO, 7), Duration::ZERO);
 }

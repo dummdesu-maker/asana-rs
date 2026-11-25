@@ -145,3 +145,17 @@ pub const DEFAULT_TOKEN_TTL: Duration = Duration::from_secs(23 * 60 * 60 + 30 * 
 
 /// Default poll cadence.
 pub const DEFAULT_POLL_INTERVAL: Duration = Duration::from_secs(60);
+
+/// Spreads an interval by +/-10% (SPEC3 section 4.5).
+///
+/// `entropy` is advanced by the caller, which keeps this deterministic and
+/// testable while still de-synchronising many clients.
+pub fn jittered_interval(base: Duration, entropy: u64) -> Duration {
+    let nanos = base.as_nanos() as u64;
+    let span = nanos / 5;
+    if nanos == 0 || span == 0 {
+        return base;
+    }
+    let offset = (entropy % span) as i64 - (span / 2) as i64;
+    Duration::from_nanos((nanos as i64 + offset).max(1) as u64)
+}

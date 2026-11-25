@@ -182,6 +182,17 @@ impl Engine {
         Ok(client)
     }
 
+    /// Whether a poll may run now: never polled, or the interval has elapsed.
+    fn poll_is_due(&self) -> bool {
+        match self.last_synced_at {
+            None => true,
+            Some(last) => {
+                let elapsed = Utc::now().timestamp() - last;
+                elapsed >= self.config.poll_interval.as_secs() as i64
+            }
+        }
+    }
+
     fn view_mode(&self) -> ViewMode {
         match self.db.setting("view_mode").ok().flatten().as_deref() {
             Some("board") => ViewMode::Board,
@@ -269,7 +280,9 @@ impl Engine {
             }
             CoreCommand::SetWindowFocused(focused) => {
                 self.focused = focused;
-                if focused {
+                // SPEC3 section 4.5: poll on refocus only once the interval
+                // has actually elapsed, so alt-tabbing cannot burn requests.
+                if focused && self.poll_is_due() {
                     self.poll_once().await;
                 }
             }
@@ -509,8 +522,23 @@ impl Engine {
     // ------------------------------------------------------------- selection
 
     async fn select_project(&mut self, view_id: ViewId, project_gid: String) {
-        self.view_id = self.view_id.max(view_id);
+        // A command that reached us after a newer selection must not take over
+        // the container while being stamped with the newer generation.
+        if view_id < self.view_id {
+            tracing::debug!(
+                view_id,
+                current = self.view_id,
+                "dropping a stale selection"
+            );
+            return;
+        }
+        self.view_id = view_id;
         self.selected_task = None;
+        // Remember the workspace too, so users and projects resolve on restart.
+        if let Ok(Some(workspace_gid)) = self.db.project_workspace(&project_gid) {
+            let _ = self.db.set_setting("last_workspace_gid", &workspace_gid);
+            self.workspace_gid = Some(workspace_gid);
+        }
         self.container = Some(Container::Project {
             gid: project_gid.clone(),
         });
@@ -528,8 +556,12 @@ impl Engine {
     }
 
     async fn select_my_tasks(&mut self, view_id: ViewId, workspace_gid: String) {
-        self.view_id = self.view_id.max(view_id);
+        if view_id < self.view_id {
+            return;
+        }
+        self.view_id = view_id;
         self.selected_task = None;
+        let _ = self.db.set_setting("last_workspace_gid", &workspace_gid);
         self.workspace_gid = Some(workspace_gid.clone());
 
         let client = match self.client().await {
@@ -660,6 +692,12 @@ impl Engine {
     fn snapshot_inverse(&self, task_gid: &str) -> Option<InverseOp> {
         let item = self.db.task_item(task_gid, None).ok().flatten()?;
         let detail = self.db.task_detail(task_gid, None).ok().flatten();
+        let (notes, html_notes) = self
+            .db
+            .task_notes(task_gid)
+            .ok()
+            .flatten()
+            .unwrap_or_default();
         Some(InverseOp::RestoreTask {
             gid: task_gid.to_string(),
             name: item.name,
@@ -673,6 +711,8 @@ impl Engine {
                     .map(|assignee| assignee.gid.clone())
             }),
             assignee_name: item.assignee_name,
+            notes: notes.clone(),
+            html_notes,
             notes_md: detail.map(|detail| detail.notes_md),
             modified_at: item.modified_at,
         })
@@ -1396,6 +1436,38 @@ pub struct CoreHandle {
     pub commands: tokio::sync::mpsc::UnboundedSender<CoreCommand>,
     /// Receive events from the core.
     pub events: async_channel::Receiver<CoreEvent>,
+    /// The owned thread; `None` for handles that only borrow the channels.
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl CoreHandle {
+    /// Builds a handle with no backing thread (tests, embeddings).
+    pub fn new_detached(
+        commands: tokio::sync::mpsc::UnboundedSender<CoreCommand>,
+        events: async_channel::Receiver<CoreEvent>,
+    ) -> Self {
+        Self {
+            commands,
+            events,
+            thread: None,
+        }
+    }
+
+    /// A second handle onto the same core that does not own the thread.
+    pub fn detach(&self) -> Self {
+        Self::new_detached(self.commands.clone(), self.events.clone())
+    }
+
+    /// Asks the core to checkpoint and stop, then waits for its thread.
+    ///
+    /// This is what makes the shutdown in SPEC3 section 5.1 real: the
+    /// checkpoint runs on the core thread before the process exits.
+    pub fn join(mut self) {
+        let _ = self.commands.send(CoreCommand::Shutdown);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
 }
 
 /// Spawns the dedicated core thread and its Tokio runtime.
@@ -1403,7 +1475,7 @@ pub fn spawn(config: EngineConfig, store: Arc<dyn TokenStore>) -> std::io::Resul
     let (command_tx, mut command_rx) = tokio::sync::mpsc::unbounded_channel();
     let (event_tx, event_rx) = async_channel::bounded(1024);
 
-    std::thread::Builder::new()
+    let thread = std::thread::Builder::new()
         .name("asana-core".to_string())
         .spawn(move || {
             let runtime = match tokio::runtime::Builder::new_current_thread()
@@ -1432,8 +1504,15 @@ pub fn spawn(config: EngineConfig, store: Arc<dyn TokenStore>) -> std::io::Resul
                 let poll_interval = config.poll_interval;
                 let mut engine = Engine::new(config, db, store, event_tx);
 
-                let mut ticker = tokio::time::interval(poll_interval);
-                ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+                // A fixed ticker would make every client poll in lockstep; the
+                // jittered deadline also re-arms after a slow poll instead of
+                // firing a burst of missed ticks.
+                let mut entropy = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|elapsed| elapsed.as_nanos() as u64)
+                    .unwrap_or(0x9E37_79B9_7F4A_7C15);
+                let mut next_poll = tokio::time::Instant::now()
+                    + crate::sync::jittered_interval(poll_interval, entropy);
 
                 loop {
                     tokio::select! {
@@ -1441,7 +1520,14 @@ pub fn spawn(config: EngineConfig, store: Arc<dyn TokenStore>) -> std::io::Resul
                             Some(CoreCommand::Shutdown) | None => break,
                             Some(command) => engine.handle(command).await,
                         },
-                        _ = ticker.tick() => engine.poll_once().await,
+                        _ = tokio::time::sleep_until(next_poll) => {
+                            engine.poll_once().await;
+                            entropy = entropy
+                                .wrapping_mul(6_364_136_223_846_793_005)
+                                .wrapping_add(1_442_695_040_888_963_407);
+                            next_poll = tokio::time::Instant::now()
+                                + crate::sync::jittered_interval(poll_interval, entropy);
+                        },
                     }
                 }
 
@@ -1454,5 +1540,6 @@ pub fn spawn(config: EngineConfig, store: Arc<dyn TokenStore>) -> std::io::Resul
     Ok(CoreHandle {
         commands: command_tx,
         events: event_rx,
+        thread: Some(thread),
     })
 }

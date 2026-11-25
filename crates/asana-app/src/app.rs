@@ -817,10 +817,12 @@ impl AppShell {
             return Vec::new();
         };
         let query = input.read(cx).value().to_string();
-        let names: Vec<String> = self
+        // Borrow the names: cloning every title per keystroke is avoidable work
+        // at the 10k-task scale SPEC3 targets.
+        let names: Vec<&str> = self
             .search_index
             .iter()
-            .map(|entry| entry.name.clone())
+            .map(|entry| entry.name.as_str())
             .collect();
         crate::search::rank(&query, &names)
             .into_iter()
@@ -1491,6 +1493,13 @@ impl AppShell {
             row = row.child(Label::new(message.clone()));
         }
         row.into_any_element()
+    }
+}
+
+impl Drop for AppShell {
+    fn drop(&mut self) {
+        // The window is going away: tell the core to checkpoint and stop.
+        let _ = self.core.commands.send(CoreCommand::Shutdown);
     }
 }
 
