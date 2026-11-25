@@ -289,6 +289,47 @@ async fn events_poll_drains_has_more_and_applies_tombstones() {
 }
 
 #[tokio::test]
+async fn a_fresh_token_is_not_replaced_by_a_redundant_handshake() {
+    let server = MockServer::start().await;
+    mount_bootstrap(&server).await;
+    mount_initial_sync_token(&server, "tok1").await;
+
+    let (mut engine, rx) = engine(&server);
+    bootstrap_into_project(&mut engine, &rx).await;
+
+    // Reopen the same project: the stored token is still fresh, so the refresh
+    // must not spend another tokenless `/events` call (which logs a 412).
+    engine
+        .handle(CoreCommand::SelectProject {
+            view_id: 2,
+            project_gid: "p1".into(),
+        })
+        .await;
+    collect(&rx);
+
+    assert_eq!(
+        engine
+            .db()
+            .sync_token("p1")
+            .expect("token")
+            .map(|(token, _)| token),
+        Some("tok1".to_string()),
+        "a fresh token must survive a refresh"
+    );
+    let requests = server.received_requests().await.expect("requests");
+    let handshakes = requests
+        .iter()
+        .filter(|request| {
+            request.url.path() == "/events" && !request.url.query_pairs().any(|(k, _)| k == "sync")
+        })
+        .count();
+    assert_eq!(
+        handshakes, 1,
+        "only the initial handshake may omit a sync token"
+    );
+}
+
+#[tokio::test]
 async fn a_stale_sync_token_forces_a_full_recrawl() {
     let server = MockServer::start().await;
     mount_bootstrap(&server).await;

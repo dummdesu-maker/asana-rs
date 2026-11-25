@@ -1148,6 +1148,16 @@ impl Engine {
     }
 
     async fn establish_sync_token(&mut self, client: &AsanaClient, project_gid: &str) {
+        // A tokenless call always answers 412 with a brand-new token, so asking while
+        // a usable token is stored would only discard cursor progress and log noise.
+        let now = Utc::now().timestamp();
+        if let Some((token, updated_at)) = self.db.sync_token(project_gid).ok().flatten()
+            && !token.is_empty()
+            && !token_is_stale(updated_at, now, self.config.token_ttl)
+        {
+            return;
+        }
+
         match client.get_events(project_gid, None).await {
             Err(ApiError::Sync(asana_api::SyncError::TokenExpired { fresh_token })) => {
                 if let Err(err) =

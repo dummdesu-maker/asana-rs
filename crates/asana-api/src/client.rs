@@ -572,13 +572,21 @@ impl AsanaClient {
 
             let retry_after = retry_after(&response);
             let text = response.text().await.unwrap_or_default();
-            tracing::warn!(
-                method = %method,
-                url = %url,
-                status = status.as_u16(),
-                body = %text.chars().take(400).collect::<String>(),
-                "asana responded with an error"
-            );
+            // A tokenless `/events` call answers 412 by design: that 412 carries the
+            // first sync token, so it is the handshake rather than a failure.
+            let sync_handshake = status == StatusCode::PRECONDITION_FAILED
+                && !query.iter().any(|(key, _)| *key == "sync");
+            if sync_handshake {
+                debug!(url = %url, "sync handshake answered with a fresh token");
+            } else {
+                tracing::warn!(
+                    method = %method,
+                    url = %url,
+                    status = status.as_u16(),
+                    body = %text.chars().take(400).collect::<String>(),
+                    "asana responded with an error"
+                );
+            }
 
             if status == StatusCode::TOO_MANY_REQUESTS {
                 attempt += 1;
