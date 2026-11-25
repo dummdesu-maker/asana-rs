@@ -570,6 +570,13 @@ impl AsanaClient {
 
             let retry_after = retry_after(&response);
             let text = response.text().await.unwrap_or_default();
+            tracing::warn!(
+                method = %method,
+                url = %url,
+                status = status.as_u16(),
+                body = %text.chars().take(400).collect::<String>(),
+                "asana responded with an error"
+            );
 
             if status == StatusCode::TOO_MANY_REQUESTS {
                 attempt += 1;
@@ -620,7 +627,9 @@ fn map_client_error(status: StatusCode, body: &str) -> ApiError {
         StatusCode::FORBIDDEN => ApiError::Forbidden {
             message: first_message(body),
         },
-        StatusCode::NOT_FOUND => ApiError::NotFound,
+        StatusCode::NOT_FOUND => ApiError::NotFound {
+            message: first_message(body),
+        },
         StatusCode::BAD_REQUEST | StatusCode::UNPROCESSABLE_ENTITY => ApiError::InvalidRequest {
             message: first_message(body),
         },

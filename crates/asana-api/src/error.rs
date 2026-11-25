@@ -41,8 +41,8 @@ pub enum ApiError {
     Forbidden { message: String },
 
     /// HTTP 404 — the resource does not exist or is not visible.
-    #[error("Asana resource not found (HTTP 404)")]
-    NotFound,
+    #[error("Asana resource not found (HTTP 404): {message}")]
+    NotFound { message: String },
 
     /// HTTP 400/422 — the request was rejected as invalid.
     #[error("invalid request: {message}")]

@@ -6,6 +6,7 @@ use std::time::Instant;
 
 use asana_app::AppShell;
 use asana_core::{CoreHandle, EngineConfig, KeyringTokenStore, MemoryTokenStore, TokenStore};
+use gpui_kit::component::{Theme, ThemeMode};
 use gpui_kit::*;
 
 fn main() {
@@ -41,6 +42,7 @@ fn main() {
         .with_assets(gpui_kit::assets::Assets)
         .run(move |cx| {
             gpui_kit::init(cx);
+            Theme::change(ThemeMode::Dark, None, cx);
             gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
                 cx.new(|cx| {
                     let mut shell = AppShell::new(core, window, cx);

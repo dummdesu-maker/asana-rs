@@ -1271,7 +1271,7 @@ impl Engine {
                         }
                         self.emit_task_updated(&task_gid);
                     }
-                    Err(ApiError::NotFound) => {
+                    Err(ApiError::NotFound { .. }) => {
                         let _ = self.db.delete_task(&task_gid);
                         self.emit(CoreEvent::TaskDeleted {
                             task_gid: task_gid.clone(),

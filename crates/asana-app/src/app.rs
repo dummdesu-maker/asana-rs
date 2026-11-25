@@ -11,8 +11,8 @@ use asana_core::{
     CoreCommand, CoreEvent, CoreHandle, DueUpdate, ProjectSummary, SearchTaskEntry, SectionSummary,
     StoryItem, TaskDetail, TaskListItem, ToastLevel, UserSummary, ViewMode, WorkspaceSummary,
 };
-use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::{
+    ActiveTheme as _,
     button::{Button, ButtonVariants as _},
     checkbox::Checkbox,
     date_picker::{DatePicker, DatePickerEvent, DatePickerState, DateTime as PickerDateTime},
@@ -26,6 +26,7 @@ use gpui_kit::component::{
     text::TextView,
     v_flex, v_virtual_list,
 };
+use gpui_kit::component::{IndexPath, WindowExt as _};
 use gpui_kit::*;
 
 actions!(asana_app_shortcuts, [TogglePalette, CloseOverlay]);
@@ -506,6 +507,14 @@ impl AppShell {
                 let Some(task_gid) = this.selected_task.clone() else {
                     return;
                 };
+                let current = this
+                    .detail
+                    .as_ref()
+                    .and_then(|detail| detail.assignee.as_ref().map(|user| user.gid.clone()))
+                    .unwrap_or_default();
+                if *value == current {
+                    return;
+                }
                 let assignee_gid = if value.is_empty() {
                     Some(None)
                 } else {
@@ -550,6 +559,14 @@ impl AppShell {
                 else {
                     return;
                 };
+                let current = this
+                    .detail
+                    .as_ref()
+                    .and_then(|detail| detail.section_gid.clone())
+                    .unwrap_or_default();
+                if *value == current {
+                    return;
+                }
                 this.send(CoreCommand::MoveTaskToSection {
                     container_gid,
                     task_gid,
@@ -724,6 +741,7 @@ impl AppShell {
             .size_full()
             .p_4()
             .gap_2()
+            .bg(cx.theme().background)
             .child(Label::new("Command palette"))
             .child(
                 Button::new("close-palette")
@@ -763,24 +781,50 @@ impl AppShell {
 
         if !self.pickers_preselected {
             if let Some(select) = self.assignee_select.clone() {
-                let current = detail
-                    .assignee
-                    .as_ref()
-                    .map(|assignee| assignee.gid.clone())
-                    .unwrap_or_default();
-                select.update(cx, |state, cx| {
-                    state.set_selected_value(&current, window, cx);
-                });
+                let row = match detail.assignee.as_ref() {
+                    Some(assignee) => self
+                        .users
+                        .iter()
+                        .position(|user| user.gid == assignee.gid)
+                        .map(|index| index + 1),
+                    None => Some(0),
+                };
+                if let Some(row) = row {
+                    select.update(cx, |state, cx| {
+                        state.set_selected_index(
+                            Some(IndexPath {
+                                section: 0,
+                                row,
+                                column: 0,
+                            }),
+                            window,
+                            cx,
+                        );
+                    });
+                }
             }
             if let Some(select) = self.section_select.clone()
-                && let Some(section) = detail.section_gid.clone()
+                && let Some(section_gid) = detail.section_gid.clone()
+                && let Some(row) = self
+                    .sections
+                    .iter()
+                    .position(|section| section.gid == section_gid)
             {
                 select.update(cx, |state, cx| {
-                    state.set_selected_value(&section, window, cx);
+                    state.set_selected_index(
+                        Some(IndexPath {
+                            section: 0,
+                            row,
+                            column: 0,
+                        }),
+                        window,
+                        cx,
+                    );
                 });
             }
             self.pickers_preselected = true;
         }
+
         let task_gid = self
             .selected_task
             .clone()
@@ -903,6 +947,8 @@ impl AppShell {
                 .h_full()
                 .p_3()
                 .gap_2()
+                .border_l_1()
+                .border_color(cx.theme().border)
                 .overflow_y_scrollbar()
                 .child(header)
                 .child(title_area)
@@ -1054,7 +1100,11 @@ impl AppShell {
         match self.rows.get(index).cloned() {
             Some(Row::Section { gid, name }) => div()
                 .id(ElementId::Name(format!("section-{gid}").into()))
-                .pt_2()
+                .pt_3()
+                .pb_1()
+                .mb_1()
+                .border_b_1()
+                .border_color(cx.theme().border)
                 .child(Label::new(name))
                 .into_any_element(),
             Some(Row::Task(task)) => {
@@ -1076,6 +1126,9 @@ impl AppShell {
     ) -> AnyElement {
         h_flex()
             .id(ElementId::Name(format!("task-{}", task.gid).into()))
+            .py_1()
+            .px_2()
+            .rounded_sm()
             .gap_2()
             .on_click(cx.listener({
                 let gid = task.gid.clone();
@@ -1177,6 +1230,9 @@ impl AppShell {
             .flex_shrink_0()
             .gap_2()
             .p_2()
+            .rounded_md()
+            .border_1()
+            .border_color(_cx.theme().border)
             .child(Label::new(title))
             .children(cards)
             .into_any_element()
@@ -1193,6 +1249,9 @@ impl AppShell {
             .w_full()
             .gap_1()
             .p_2()
+            .rounded_md()
+            .border_1()
+            .border_color(cx.theme().border)
             .child(Label::new(task.name.clone()))
             .children(due.map(|due| Label::new(format!("Due {due}")).into_any_element()))
             .children(assignee.map(|name| Label::new(name).into_any_element()))
@@ -1283,6 +1342,8 @@ impl AppShell {
                     .p_3()
                     .gap_2()
                     .items_center()
+                    .border_b_1()
+                    .border_color(cx.theme().border)
                     .child(Label::new(self.container_title()))
                     .child(
                         Button::new("refresh")
@@ -1351,10 +1412,19 @@ impl Render for AppShell {
         let drawer = self.render_drawer(window, cx);
         let status = self.render_status();
 
+        let border = cx.theme().border;
         let mut root = div()
             .size_full()
             .flex()
-            .child(div().w(px(260.0)).h_full().child(sidebar))
+            .bg(cx.theme().background)
+            .child(
+                div()
+                    .w(px(260.0))
+                    .h_full()
+                    .border_r_1()
+                    .border_color(border)
+                    .child(sidebar),
+            )
             .child(div().flex_1().h_full().child(body))
             .children(drawer)
             .child(status);
