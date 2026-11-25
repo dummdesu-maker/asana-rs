@@ -1,0 +1,114 @@
+# asana-rs
+
+A fast, native Asana desktop client in Rust: **GPUI** for the UI, **SQLite** for
+the cache, **Tokio + reqwest** for the sync engine. No Electron, no WebView, no
+Node runtime.
+
+The authoritative design document is [SPEC3.md](SPEC3.md); [SPEC2-ERRATA.md](SPEC2-ERRATA.md)
+records the review that produced it.
+
+## Status
+
+| Milestone | Scope | State |
+|-----------|-------|-------|
+| 1 | Workspace, CI, pinned OAS, `asana-api` client | **implemented** |
+| 2 | SQLite cache, keyring auth, optimistic sync engine | not started |
+| 3 | GPUI shell, auth gate, sidebar, list view | not started |
+| 4 | Task drawer, quick add, command palette | not started |
+| 5 | Kanban board, release polish | not started |
+
+## Toolchain
+
+Verified with:
+
+```text
+rustc 1.99.1 (58cf8f9c3 2026-10-13)
+cargo 1.99.1 (5f94df478 2026-08-27)
+```
+
+`rust-toolchain.toml` pins the **stable channel** rather than an exact patch
+release: SPEC3 section 2.1 asks for a pinned toolchain, but resolving an exact
+patch version forces a network round-trip on every fresh checkout. The verified
+version above is the pin in practice; bump it here when the toolchain moves.
+
+## Workspace
+
+```text
+crates/
+  asana-api/    typed client: envelopes, pagination, opt_fields, 429/412 handling
+  asana-core/   cache + auth + sync engine (Milestone 2)
+  asana-app/    GPUI desktop shell (Milestone 3)
+```
+
+### Deliberate Milestone 1 deviations
+
+- **`asana-app` does not depend on `gpui-kit` yet.** The pin lives in
+  `[workspace.dependencies]` and is wired into the crate in Milestone 3. Pulling
+  a GPU stack into Milestone 1's gate would make the API checks slow and
+  environment-dependent without validating anything the milestone promises.
+- **Tags and project favorites are out of scope** (SPEC3 section 7). The
+  corresponding `opt_fields` and columns were removed rather than left to rot.
+- **Models are hand-written for the MVP endpoints.** `crates/asana-api/src/models.rs`
+  carries the eight schemas Milestone 1 actually consumes (user, workspace,
+  project, section, membership, task, story, event). The `openapi-to-rust`
+  generation path in SPEC3 section 3.1 is deferred to a follow-up: the generated
+  tree is a build-artifact concern, and hand-written types keep this milestone's
+  gate verifiable end to end. `scripts/trim_oas.py` is ready for
+  either path; swapping in generated types will not change the client API.
+
+## Commands
+
+```text
+cargo fmt --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+cargo test -p asana-api          # wiremock transport tests
+```
+
+Seeding the startup fixture (Milestone 3 benchmark):
+
+```text
+python scripts/gen_fixture.py --out bench/asana_cache.db --tasks 10000
+```
+
+## Environment note
+
+On this workstation, TLS handshakes from sandboxed shell processes fail with
+`schannel: SEC_E_NO_CREDENTIALS`, so `cargo`, `git` and `curl` cannot reach
+crates.io or GitHub inside the DSH workspace sandbox. Networked Rust commands
+must run with the sandbox temporarily widened (the project does not depend on
+this; it only affects fetching dependencies and toolchain components).
+
+## API surface (Milestone 1)
+
+```rust
+let client = AsanaClient::new("PAT")?;
+let me = client.me().await?;
+let workspaces = client.workspaces().await?;
+let projects = client.projects(&workspaces[0].gid).await?;
+let tasks = client.project_tasks(&projects[0].gid).await?;
+
+// Delta sync: the first call returns 412 with a fresh token.
+let page = match client.get_events(&projects[0].gid, None).await {
+    Err(ApiError::Sync(SyncError::TokenExpired { fresh_token })) => {
+        client.get_events(&projects[0].gid, Some(&fresh_token)).await?
+    }
+    other => other?,
+};
+```
+
+Guarantees:
+
+- `{"data": ...}` envelopes are unwrapped; `next_page.offset` is followed with
+  `limit=100` and a hard 100-page safety cap.
+- Concurrency is capped at 4 in-flight requests and 100 requests/minute
+  (token bucket, burst 10).
+- `429` honours `Retry-After` with exponential backoff, up to 3 attempts.
+- `5xx`/timeout retries only for idempotent methods: a `POST` is never retried,
+  so a timed-out task creation cannot duplicate.
+- `401` maps to `ApiError::Unauthorized` (clear credentials);
+  `403` maps to `ApiError::Forbidden` (never clear credentials).
+- `412` maps to `ApiError::Sync(SyncError::TokenExpired { fresh_token })` for
+  both the initial handshake and an expired token.
+- All write bodies use the `{"data": { ... }}` envelope; moves inside a user
+  task list are rejected because user task lists have no sections.

@@ -1,0 +1,311 @@
+//! Transport-level behaviour of `AsanaClient` (SPEC3 Milestone 1 gate).
+
+use asana_api::{ApiError, AsanaClient, ContainerKind, SyncError};
+use serde_json::json;
+use wiremock::matchers::{body_json, method, path, query_param};
+use wiremock::{Mock, MockServer, ResponseTemplate};
+
+fn client(server: &MockServer) -> AsanaClient {
+    AsanaClient::with_base_url("pat-test", server.uri()).expect("client builds")
+}
+
+#[tokio::test]
+async fn unwraps_the_data_envelope() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/users/me"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": { "gid": "1200", "name": "Ada Lovelace", "email": "ada@example.com" }
+        })))
+        .mount(&server)
+        .await;
+
+    let me = client(&server).me().await.expect("request succeeds");
+    assert_eq!(me.gid, "1200");
+    assert_eq!(me.name.as_deref(), Some("Ada Lovelace"));
+}
+
+#[tokio::test]
+async fn follows_offset_pagination() {
+    let server = MockServer::start().await;
+
+    Mock::given(method("GET"))
+        .and(path("/projects/1/tasks"))
+        .and(query_param("offset", "page-2"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": [{ "gid": "t2", "name": "Second" }],
+            "next_page": null
+        })))
+        .mount(&server)
+        .await;
+
+    Mock::given(method("GET"))
+        .and(path("/projects/1/tasks"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": [{ "gid": "t1", "name": "First" }],
+            "next_page": { "offset": "page-2", "path": "/projects/1/tasks?limit=100" }
+        })))
+        .mount(&server)
+        .await;
+
+    let tasks = client(&server)
+        .project_tasks("1")
+        .await
+        .expect("paginated request succeeds");
+    let gids: Vec<&str> = tasks.iter().map(|task| task.gid.as_str()).collect();
+    assert_eq!(gids, vec!["t1", "t2"]);
+}
+
+#[tokio::test]
+async fn pagination_requests_one_hundred_per_page() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/projects/1/tasks"))
+        .and(query_param("limit", "100"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "data": [] })))
+        .mount(&server)
+        .await;
+
+    client(&server).project_tasks("1").await.expect("ok");
+
+    let requests = server.received_requests().await.expect("requests recorded");
+    assert_eq!(requests.len(), 1);
+    let url = requests[0].url.as_str();
+    assert!(url.contains("limit=100"), "expected limit=100 in {url}");
+    assert!(url.contains("opt_fields="), "expected opt_fields in {url}");
+}
+
+#[tokio::test]
+async fn retries_a_429_then_succeeds() {
+    let server = MockServer::start().await;
+
+    Mock::given(method("GET"))
+        .and(path("/users/me"))
+        .respond_with(
+            ResponseTemplate::new(429)
+                .insert_header("retry-after", "0")
+                .set_body_json(json!({ "errors": [{ "message": "slow down" }] })),
+        )
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+
+    Mock::given(method("GET"))
+        .and(path("/users/me"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "data": { "gid": "1" } })))
+        .mount(&server)
+        .await;
+
+    let me = client(&server).me().await.expect("retry succeeds");
+    assert_eq!(me.gid, "1");
+
+    let requests = server.received_requests().await.expect("requests recorded");
+    assert_eq!(requests.len(), 2, "expected one retry");
+}
+
+#[tokio::test]
+async fn surfaces_rate_limit_after_exhausting_retries() {
+    let server = MockServer::start().await;
+
+    Mock::given(method("GET"))
+        .and(path("/users/me"))
+        .respond_with(
+            ResponseTemplate::new(429)
+                .insert_header("retry-after", "0")
+                .set_body_json(json!({ "errors": [{ "message": "slow down" }] })),
+        )
+        .mount(&server)
+        .await;
+
+    let result = client(&server).me().await;
+    assert!(
+        matches!(result, Err(ApiError::RateLimited { .. })),
+        "got {result:?}"
+    );
+
+    let requests = server.received_requests().await.expect("requests recorded");
+    assert_eq!(requests.len(), 4, "initial attempt plus three retries");
+}
+
+#[tokio::test]
+async fn initial_sync_token_arrives_as_412() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/events"))
+        .and(query_param("resource", "777"))
+        .respond_with(ResponseTemplate::new(412).set_body_json(json!({
+            "errors": [{ "message": "Sync token invalid or too old." }],
+            "sync": "initial-token"
+        })))
+        .mount(&server)
+        .await;
+
+    let result = client(&server).get_events("777", None).await;
+    match result {
+        Err(ApiError::Sync(SyncError::TokenExpired { fresh_token })) => {
+            assert_eq!(fresh_token, "initial-token");
+        }
+        other => panic!("expected a fresh sync token, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn events_page_reports_sync_and_has_more() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/events"))
+        .and(query_param("sync", "cursor-1"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": [{
+                "action": "changed",
+                "resource": { "gid": "t1", "resource_type": "task" },
+                "created_at": "2026-11-25T00:00:00.000Z"
+            }],
+            "sync": "cursor-2",
+            "has_more": true
+        })))
+        .mount(&server)
+        .await;
+
+    let page = client(&server)
+        .get_events("777", Some("cursor-1"))
+        .await
+        .expect("events page");
+    assert_eq!(page.sync, "cursor-2");
+    assert!(page.has_more);
+    assert_eq!(page.events.len(), 1);
+    assert_eq!(page.events[0].task_gid(), Some("t1"));
+}
+
+#[tokio::test]
+async fn unauthorized_is_not_retried_and_clears_credentials() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/users/me"))
+        .respond_with(ResponseTemplate::new(401).set_body_json(json!({
+            "errors": [{ "message": "Not Authorized" }]
+        })))
+        .mount(&server)
+        .await;
+
+    let result = client(&server).me().await;
+    assert!(
+        matches!(result, Err(ApiError::Unauthorized)),
+        "got {result:?}"
+    );
+    let requests = server.received_requests().await.expect("requests recorded");
+    assert_eq!(requests.len(), 1);
+    assert!(result.unwrap_err().clears_credentials());
+}
+
+#[tokio::test]
+async fn forbidden_keeps_credentials() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/projects/9/tasks"))
+        .respond_with(ResponseTemplate::new(403).set_body_json(json!({
+            "errors": [{ "message": "You do not have access to this project" }]
+        })))
+        .mount(&server)
+        .await;
+
+    let result = client(&server).project_tasks("9").await;
+    match result {
+        Err(error @ ApiError::Forbidden { .. }) => {
+            assert!(!error.clears_credentials(), "403 must never clear the PAT");
+        }
+        other => panic!("expected Forbidden, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn invalid_request_surfaces_the_asana_message() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/users/me"))
+        .respond_with(ResponseTemplate::new(400).set_body_json(json!({
+            "errors": [{ "message": "due_on must not be combined with due_at" }]
+        })))
+        .mount(&server)
+        .await;
+
+    match client(&server).me().await {
+        Err(ApiError::InvalidRequest { message }) => {
+            assert!(message.contains("due_on"), "got {message}");
+        }
+        other => panic!("expected InvalidRequest, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn a_failed_post_is_not_retried() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/sections/2/addTask"))
+        .respond_with(ResponseTemplate::new(500).set_body_json(json!({
+            "errors": [{ "message": "boom" }]
+        })))
+        .mount(&server)
+        .await;
+
+    let result = client(&server)
+        .move_task_to_section("1", ContainerKind::Project, "9", "9", "2")
+        .await;
+    assert!(result.is_err(), "expected an error");
+
+    let requests = server.received_requests().await.expect("requests recorded");
+    assert_eq!(requests.len(), 1, "POST must not be retried on 5xx");
+}
+
+#[tokio::test]
+async fn moving_within_a_project_uses_the_data_envelope() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/sections/2/addTask"))
+        .and(body_json(json!({ "data": { "task": "1" } })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "data": {} })))
+        .mount(&server)
+        .await;
+
+    client(&server)
+        .move_task_to_section("1", ContainerKind::Project, "9", "9", "2")
+        .await
+        .expect("move succeeds");
+}
+
+#[tokio::test]
+async fn moving_across_projects_adds_the_project_first() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/tasks/1/addProject"))
+        .and(body_json(json!({
+            "data": { "project": "9", "section": "2" }
+        })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "data": {} })))
+        .mount(&server)
+        .await;
+
+    client(&server)
+        .move_task_to_section("1", ContainerKind::Project, "3", "9", "2")
+        .await
+        .expect("move succeeds");
+}
+
+#[tokio::test]
+async fn user_task_lists_have_no_sections() {
+    let server = MockServer::start().await;
+    let result = client(&server)
+        .move_task_to_section("1", ContainerKind::UserTaskList, "utl", "9", "2")
+        .await;
+    assert!(
+        matches!(result, Err(ApiError::InvalidRequest { .. })),
+        "got {result:?}"
+    );
+    assert!(
+        server
+            .received_requests()
+            .await
+            .expect("requests")
+            .is_empty()
+    );
+}

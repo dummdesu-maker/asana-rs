@@ -1,0 +1,10 @@
+[package]
+name = "asana-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+asana-api.workspace = true
+thiserror = "2.0"
+tracing = "0.1"

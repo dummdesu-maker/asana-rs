@@ -1,0 +1,172 @@
+//! Asana resource models used by the Milestone 1 endpoints.
+
+use serde::Deserialize;
+
+/// The `next_page` object of a paginated response.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct NextPage {
+    #[serde(default)]
+    pub offset: String,
+    #[serde(default)]
+    pub path: Option<String>,
+    #[serde(default)]
+    pub uri: Option<String>,
+}
+
+/// Response envelope for single resources and lists.
+#[derive(Debug, Clone, Deserialize)]
+pub struct DataEnvelope<T> {
+    pub data: T,
+    #[serde(default)]
+    pub next_page: Option<NextPage>,
+}
+
+/// Asana user.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct User {
+    pub gid: String,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub email: Option<String>,
+}
+
+/// Asana workspace.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Workspace {
+    pub gid: String,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub is_organization: bool,
+}
+
+/// Asana project.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Project {
+    pub gid: String,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub color: Option<String>,
+    #[serde(default)]
+    pub archived: bool,
+}
+
+/// Asana section.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Section {
+    pub gid: String,
+    #[serde(default)]
+    pub name: Option<String>,
+}
+
+/// A task's membership in a project, and the section it sits in there.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Membership {
+    #[serde(default)]
+    pub project: Option<Project>,
+    #[serde(default)]
+    pub section: Option<Section>,
+}
+
+/// Asana task.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Task {
+    pub gid: String,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub completed: bool,
+    #[serde(default)]
+    pub notes: Option<String>,
+    #[serde(default)]
+    pub html_notes: Option<String>,
+    #[serde(default)]
+    pub due_on: Option<String>,
+    #[serde(default)]
+    pub due_at: Option<String>,
+    #[serde(default)]
+    pub assignee: Option<User>,
+    #[serde(default)]
+    pub memberships: Vec<Membership>,
+    #[serde(default)]
+    pub projects: Vec<Project>,
+    #[serde(default)]
+    pub parent: Option<Box<Task>>,
+    #[serde(default)]
+    pub num_subtasks: u32,
+    #[serde(default)]
+    pub modified_at: Option<String>,
+}
+
+/// The authenticated user's task list for a workspace ("My Tasks").
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct UserTaskList {
+    pub gid: String,
+    #[serde(default)]
+    pub name: Option<String>,
+}
+
+/// A story (comment or system message) on a task.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Story {
+    pub gid: String,
+    #[serde(default)]
+    pub text: Option<String>,
+    #[serde(default)]
+    pub html_text: Option<String>,
+    #[serde(default)]
+    pub resource_subtype: Option<String>,
+    #[serde(default)]
+    pub created_at: Option<String>,
+    #[serde(default)]
+    pub created_by: Option<User>,
+}
+
+/// Reference to the resource that triggered an event.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct EventResource {
+    #[serde(default)]
+    pub gid: Option<String>,
+    #[serde(default)]
+    pub resource_type: Option<String>,
+    #[serde(default)]
+    pub name: Option<String>,
+}
+
+/// One element of an `/events` page.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Event {
+    #[serde(default)]
+    pub gid: Option<String>,
+    #[serde(default)]
+    pub action: Option<String>,
+    #[serde(default)]
+    pub resource: Option<EventResource>,
+    #[serde(default)]
+    pub parent: Option<EventResource>,
+    #[serde(default)]
+    pub user: Option<User>,
+    #[serde(default)]
+    pub created_at: Option<String>,
+    #[serde(default)]
+    pub change: Option<serde_json::Value>,
+}
+
+impl Event {
+    /// The gid of the task this event concerns, when it concerns a task.
+    pub fn task_gid(&self) -> Option<&str> {
+        let resource = self.resource.as_ref()?;
+        if resource.resource_type.as_deref() == Some("task") {
+            resource.gid.as_deref()
+        } else {
+            None
+        }
+    }
+
+    /// The event action: `changed`, `added`, `removed`, `deleted` or `undeleted`.
+    pub fn action(&self) -> Option<&str> {
+        self.action.as_deref()
+    }
+}

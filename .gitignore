@@ -1,0 +1,17 @@
+# Rust
+/target
+**/*.rs.bk
+*.pdb
+
+# Local data
+/bench
+specs/*.trimmed.yaml
+*.db
+*.db-wal
+*.db-shm
+
+# Editor/OS noise
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
