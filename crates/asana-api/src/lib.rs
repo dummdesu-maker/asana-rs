@@ -11,10 +11,11 @@ pub mod client;
 pub mod error;
 pub mod models;
 
-pub use client::{AsanaClient, ContainerKind, EventsPage};
+pub use client::{AsanaClient, ContainerKind, DueField, EventsPage, NewTask, TaskPatch};
 pub use error::{ApiError, AsanaErrorDetail, SyncError};
 pub use models::{
-    Membership, NextPage, Project, Section, Story, Task, User, UserTaskList, Workspace,
+    Event, EventResource, Membership, NextPage, Project, Section, Story, Task, User, UserTaskList,
+    Workspace,
 };
 
 /// Base URL of the Asana API.

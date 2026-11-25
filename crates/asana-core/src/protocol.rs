@@ -1,0 +1,273 @@
+//! The command/event seam between the GPUI shell and the core engine.
+//!
+//! Everything the UI can observe crosses this module. Types are deliberately
+//! plain data: no database handles, no client references.
+
+use crate::auth::SecretString;
+
+/// Monotonic selection generation, bumped on every container/workspace change.
+pub type ViewId = u64;
+
+/// How a due date should be updated.
+///
+/// Asana treats `due_on` and `due_at` as mutually exclusive: setting one
+/// clears the other, so the wire format never carries both.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DueUpdate {
+    /// Calendar date, `YYYY-MM-DD`.
+    Date(String),
+    /// UTC timestamp, RFC 3339.
+    DateTime(String),
+    /// Clear both `due_on` and `due_at`.
+    Clear,
+}
+
+/// Center-pane presentation mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ViewMode {
+    /// Sections as collapsible groups.
+    #[default]
+    List,
+    /// Sections as columns.
+    Board,
+}
+
+/// Severity of a user-facing toast.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToastLevel {
+    Info,
+    Success,
+    Warning,
+    Error,
+}
+
+/// A workspace row for the sidebar selector.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkspaceSummary {
+    pub gid: String,
+    pub name: String,
+    pub is_organization: bool,
+}
+
+/// A user row (assignees, comment authors).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UserSummary {
+    pub gid: String,
+    pub name: String,
+    pub email: Option<String>,
+}
+
+/// A project row for the sidebar.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectSummary {
+    pub gid: String,
+    pub name: String,
+    pub color: Option<String>,
+    pub archived: bool,
+}
+
+/// A section row inside the current container.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SectionSummary {
+    pub gid: String,
+    pub name: String,
+    pub position: i64,
+}
+
+/// Minimal project reference carried on task detail.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectRef {
+    pub gid: String,
+    pub name: String,
+}
+
+/// One row of the center list or board.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TaskListItem {
+    pub gid: String,
+    pub name: String,
+    pub completed: bool,
+    pub due_on: Option<String>,
+    pub due_at: Option<String>,
+    /// Computed in core; the UI has no timezone context of its own.
+    pub overdue: bool,
+    pub assignee_name: Option<String>,
+    pub num_subtasks: i64,
+    pub section_gid: Option<String>,
+    pub position: i64,
+    pub modified_at: Option<String>,
+    pub sync_pending: bool,
+}
+
+/// Everything the detail drawer renders.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TaskDetail {
+    pub gid: String,
+    pub name: String,
+    pub completed: bool,
+    pub notes_md: String,
+    pub due_on: Option<String>,
+    pub due_at: Option<String>,
+    pub overdue: bool,
+    pub parent_gid: Option<String>,
+    pub assignee: Option<UserSummary>,
+    pub projects: Vec<ProjectRef>,
+    pub section_gid: Option<String>,
+    pub modified_at: Option<String>,
+    pub sync_pending: bool,
+}
+
+/// One story/comment in the detail drawer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoryItem {
+    pub gid: String,
+    pub created_by_name: Option<String>,
+    pub text_md: String,
+    pub resource_subtype: String,
+    pub created_at: Option<String>,
+    pub sync_pending: bool,
+}
+
+/// Entry of the command-palette search index.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SearchTaskEntry {
+    pub gid: String,
+    pub name: String,
+    pub project_name: Option<String>,
+    pub completed: bool,
+}
+
+/// Commands sent from the UI thread into the core.
+#[derive(Debug, Clone)]
+pub enum CoreCommand {
+    /// Load the cache, emit `SnapshotLoaded`, then verify auth.
+    Init,
+    /// Persist a new PAT and re-run the workspace bootstrap.
+    SavePat(SecretString),
+    SelectWorkspace {
+        workspace_gid: String,
+    },
+    SelectProject {
+        view_id: ViewId,
+        project_gid: String,
+    },
+    SelectMyTasks {
+        view_id: ViewId,
+        workspace_gid: String,
+    },
+    /// `requested_gid` is echoed back so a stale response can be dropped.
+    SelectTask {
+        requested_gid: String,
+        task_gid: String,
+    },
+    RefreshView {
+        view_id: ViewId,
+    },
+    SetWindowFocused(bool),
+    ToggleTaskComplete {
+        task_gid: String,
+        completed: bool,
+    },
+    CreateTask {
+        container_gid: Option<String>,
+        section_gid: Option<String>,
+        parent_gid: Option<String>,
+        name: String,
+        notes: Option<String>,
+        due: Option<DueUpdate>,
+        assignee_gid: Option<String>,
+    },
+    UpdateTask {
+        task_gid: String,
+        name: Option<String>,
+        notes: Option<String>,
+        due: Option<DueUpdate>,
+        /// `None` leaves the assignee alone; `Some(None)` unassigns.
+        assignee_gid: Option<Option<String>>,
+    },
+    MoveTaskToSection {
+        container_gid: String,
+        task_gid: String,
+        target_section_gid: String,
+    },
+    AddComment {
+        task_gid: String,
+        text: String,
+    },
+    SaveViewMode(ViewMode),
+    Shutdown,
+}
+
+/// Events emitted from the core towards the UI.
+#[derive(Debug, Clone)]
+pub enum CoreEvent {
+    /// No usable PAT; the UI shows the auth gate.
+    AuthRequired {
+        reason: Option<String>,
+    },
+    AuthSucceeded {
+        me: UserSummary,
+    },
+    /// Initial cache load, emitted before any network activity.
+    SnapshotLoaded {
+        workspaces: Vec<WorkspaceSummary>,
+        active_workspace_gid: Option<String>,
+        projects: Vec<ProjectSummary>,
+        users: Vec<UserSummary>,
+        active_container_gid: Option<String>,
+        view_id: ViewId,
+        sections: Vec<SectionSummary>,
+        tasks: Vec<TaskListItem>,
+        searchable_tasks: Vec<SearchTaskEntry>,
+        view_mode: ViewMode,
+    },
+    WorkspaceDataUpdated {
+        workspace_gid: String,
+        projects: Vec<ProjectSummary>,
+        users: Vec<UserSummary>,
+    },
+    ViewTasksLoaded {
+        view_id: ViewId,
+        container_gid: String,
+        sections: Vec<SectionSummary>,
+        tasks: Vec<TaskListItem>,
+        from_cache: bool,
+    },
+    TaskDetailLoaded {
+        requested_gid: String,
+        task: TaskDetail,
+        subtasks: Vec<TaskListItem>,
+        stories: Vec<StoryItem>,
+    },
+    TaskUpdated {
+        task: TaskListItem,
+        detail: Option<TaskDetail>,
+    },
+    TaskCreated {
+        container_gid: Option<String>,
+        temp_gid: Option<String>,
+        task: TaskListItem,
+    },
+    /// A temporary primary key was replaced by the server gid.
+    TempIdReplaced {
+        temp_gid: String,
+        gid: String,
+    },
+    TaskDeleted {
+        task_gid: String,
+    },
+    StoryAdded {
+        task_gid: String,
+        temp_gid: Option<String>,
+        story: StoryItem,
+    },
+    SyncStateChanged {
+        syncing: bool,
+        last_synced_at: Option<i64>,
+        progress: Option<(u32, u32)>,
+    },
+    Toast {
+        level: ToastLevel,
+        message: String,
+    },
+}

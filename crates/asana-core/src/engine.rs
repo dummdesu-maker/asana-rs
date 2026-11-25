@@ -1,0 +1,1383 @@
+//! The core engine: command handling, optimistic mutations and delta sync.
+//!
+//! Runs on a dedicated Tokio runtime thread. The UI never touches this state
+//! directly; it sends [`CoreCommand`]s and receives [`CoreEvent`]s.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use asana_api::{ApiError, AsanaClient, ContainerKind, DueField, NewTask, TaskPatch};
+use chrono::Utc;
+
+use crate::auth::TokenStore;
+use crate::db::Db;
+use crate::optimistic::{EchoRegistry, InverseOp, OptimisticQueue};
+use crate::protocol::{
+    CoreCommand, CoreEvent, DueUpdate, ProjectSummary, SearchTaskEntry, SectionSummary,
+    TaskListItem, ToastLevel, UserSummary, ViewId, ViewMode,
+};
+use crate::sync::{DEFAULT_TOKEN_TTL, classify, needs_full_refresh, token_is_stale};
+
+/// Configuration for a core engine instance.
+#[derive(Debug, Clone)]
+pub struct EngineConfig {
+    /// Where the cache lives.
+    pub db_path: std::path::PathBuf,
+    /// Asana API base URL (overridable for tests).
+    pub base_url: String,
+    /// Poll cadence for delta sync.
+    pub poll_interval: Duration,
+    /// Sync-token lifetime before a proactive full recrawl.
+    pub token_ttl: Duration,
+}
+
+impl EngineConfig {
+    /// Production defaults.
+    pub fn new(db_path: impl Into<std::path::PathBuf>) -> Self {
+        Self {
+            db_path: db_path.into(),
+            base_url: asana_api::BASE_URL.to_string(),
+            poll_interval: crate::sync::DEFAULT_POLL_INTERVAL,
+            token_ttl: DEFAULT_TOKEN_TTL,
+        }
+    }
+}
+
+/// Errors that terminate a core operation.
+#[derive(Debug, thiserror::Error)]
+pub enum CoreError {
+    #[error(transparent)]
+    Db(#[from] crate::db::DbError),
+    #[error(transparent)]
+    Auth(#[from] crate::auth::AuthError),
+    #[error(transparent)]
+    Api(#[from] ApiError),
+    #[error("no personal access token is configured")]
+    MissingPat,
+}
+
+/// The currently selected container.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Container {
+    /// A project, with sections.
+    Project { gid: String },
+    /// A user task list ("My Tasks"), without sections.
+    UserTaskList { gid: String },
+}
+
+impl Container {
+    fn gid(&self) -> &str {
+        match self {
+            Container::Project { gid } | Container::UserTaskList { gid } => gid,
+        }
+    }
+
+    /// The Asana container kind, used when deciding whether sections apply.
+    pub fn kind(&self) -> ContainerKind {
+        match self {
+            Container::Project { .. } => ContainerKind::Project,
+            Container::UserTaskList { .. } => ContainerKind::UserTaskList,
+        }
+    }
+
+    /// The engine's current container gid, if any.
+    pub fn container_gid(&self) -> &str {
+        self.gid()
+    }
+}
+
+/// Key used to remember the resolved My Tasks gid for a workspace.
+fn utl_setting_key(workspace_gid: &str) -> String {
+    format!("user_task_list:{workspace_gid}")
+}
+
+/// The engine itself.
+pub struct Engine {
+    config: EngineConfig,
+    db: Db,
+    store: Arc<dyn TokenStore>,
+    events: async_channel::Sender<CoreEvent>,
+    client: Option<AsanaClient>,
+    container: Option<Container>,
+    workspace_gid: Option<String>,
+    me: Option<UserSummary>,
+    view_id: ViewId,
+    focused: bool,
+    queue: OptimisticQueue,
+    echo: EchoRegistry,
+    last_synced_at: Option<i64>,
+}
+
+impl Engine {
+    /// Builds an engine over an already-open database.
+    pub fn new(
+        config: EngineConfig,
+        db: Db,
+        store: Arc<dyn TokenStore>,
+        events: async_channel::Sender<CoreEvent>,
+    ) -> Self {
+        Self {
+            config,
+            db,
+            store,
+            events,
+            client: None,
+            container: None,
+            workspace_gid: None,
+            me: None,
+            view_id: 0,
+            focused: true,
+            queue: OptimisticQueue::new(),
+            echo: EchoRegistry::new(),
+            last_synced_at: None,
+        }
+    }
+
+    /// Read-only access to the cache (used by tests and diagnostics).
+    pub fn db(&self) -> &Db {
+        &self.db
+    }
+
+    /// Mutable access to the cache (test seeding only).
+    #[doc(hidden)]
+    pub fn db_mut(&mut self) -> &mut Db {
+        &mut self.db
+    }
+
+    /// The currently selected container, if any.
+    pub fn container(&self) -> Option<&Container> {
+        self.container.as_ref()
+    }
+
+    // ------------------------------------------------------------- plumbing
+
+    fn emit(&self, event: CoreEvent) {
+        if self.events.try_send(event).is_err() {
+            tracing::debug!("event channel full or closed; dropping event");
+        }
+    }
+
+    fn toast(&self, level: ToastLevel, message: impl Into<String>) {
+        self.emit(CoreEvent::Toast {
+            level,
+            message: message.into(),
+        });
+    }
+
+    async fn client(&mut self) -> Result<AsanaClient, CoreError> {
+        if let Some(client) = &self.client {
+            return Ok(client.clone());
+        }
+        let pat = self
+            .store
+            .get_pat()?
+            .filter(|token| !token.is_empty())
+            .ok_or(CoreError::MissingPat)?;
+        let client = AsanaClient::with_base_url(pat.expose(), &self.config.base_url)?;
+        self.client = Some(client.clone());
+        Ok(client)
+    }
+
+    fn view_mode(&self) -> ViewMode {
+        match self.db.setting("view_mode").ok().flatten().as_deref() {
+            Some("board") => ViewMode::Board,
+            _ => ViewMode::List,
+        }
+    }
+
+    fn current_tasks(&self) -> Vec<TaskListItem> {
+        self.container
+            .as_ref()
+            .and_then(|container| self.db.task_list(container.gid()).ok())
+            .unwrap_or_default()
+    }
+
+    fn current_sections(&self) -> Vec<SectionSummary> {
+        self.container
+            .as_ref()
+            .and_then(|container| self.db.sections(container.gid()).ok())
+            .unwrap_or_default()
+    }
+
+    fn search_entries(&self) -> Vec<SearchTaskEntry> {
+        self.workspace_gid
+            .as_ref()
+            .and_then(|workspace| self.db.search_entries(workspace).ok())
+            .unwrap_or_default()
+    }
+
+    fn handle_api_error(&mut self, error: &ApiError, context: &str) {
+        if error.clears_credentials() {
+            let _ = self.store.clear_pat();
+            self.client = None;
+            self.emit(CoreEvent::AuthRequired {
+                reason: Some("Asana rejected the stored personal access token".to_string()),
+            });
+        } else {
+            self.toast(ToastLevel::Error, format!("{context}: {error}"));
+        }
+    }
+
+    // -------------------------------------------------------------- commands
+
+    /// Handles one command.
+    pub async fn handle(&mut self, command: CoreCommand) {
+        match command {
+            CoreCommand::Init => self.bootstrap().await,
+            CoreCommand::SavePat(token) => {
+                if let Err(err) = self.store.set_pat(&token) {
+                    self.toast(
+                        ToastLevel::Error,
+                        format!("could not store the token: {err}"),
+                    );
+                    return;
+                }
+                self.client = None;
+                self.bootstrap().await;
+            }
+            CoreCommand::SelectWorkspace { workspace_gid } => {
+                let _ = self.db.set_setting("last_workspace_gid", &workspace_gid);
+                self.workspace_gid = Some(workspace_gid.clone());
+                self.emit(CoreEvent::WorkspaceDataUpdated {
+                    workspace_gid: workspace_gid.clone(),
+                    projects: self.db.projects(&workspace_gid).unwrap_or_default(),
+                    users: self.db.users(&workspace_gid).unwrap_or_default(),
+                });
+                self.refresh_workspace(&workspace_gid).await;
+            }
+            CoreCommand::SelectProject {
+                view_id,
+                project_gid,
+            } => self.select_project(view_id, project_gid).await,
+            CoreCommand::SelectMyTasks {
+                view_id,
+                workspace_gid,
+            } => self.select_my_tasks(view_id, workspace_gid).await,
+            CoreCommand::SelectTask {
+                requested_gid,
+                task_gid,
+            } => self.select_task(requested_gid, task_gid).await,
+            CoreCommand::RefreshView { view_id } => {
+                if view_id == self.view_id {
+                    self.refresh_container().await;
+                }
+            }
+            CoreCommand::SetWindowFocused(focused) => {
+                self.focused = focused;
+                if focused {
+                    self.poll_once().await;
+                }
+            }
+            CoreCommand::ToggleTaskComplete {
+                task_gid,
+                completed,
+            } => self.toggle_complete(task_gid, completed).await,
+            CoreCommand::CreateTask {
+                container_gid,
+                section_gid,
+                parent_gid,
+                name,
+                notes,
+                due,
+                assignee_gid,
+            } => {
+                self.create_task(
+                    container_gid,
+                    section_gid,
+                    parent_gid,
+                    name,
+                    notes,
+                    due,
+                    assignee_gid,
+                )
+                .await
+            }
+            CoreCommand::UpdateTask {
+                task_gid,
+                name,
+                notes,
+                due,
+                assignee_gid,
+            } => {
+                self.update_task(task_gid, name, notes, due, assignee_gid)
+                    .await
+            }
+            CoreCommand::MoveTaskToSection {
+                container_gid,
+                task_gid,
+                target_section_gid,
+            } => {
+                self.move_task(container_gid, task_gid, target_section_gid)
+                    .await
+            }
+            CoreCommand::AddComment { task_gid, text } => self.add_comment(task_gid, text).await,
+            CoreCommand::SaveViewMode(mode) => {
+                let value = match mode {
+                    ViewMode::List => "list",
+                    ViewMode::Board => "board",
+                };
+                let _ = self.db.set_setting("view_mode", value);
+            }
+            CoreCommand::Shutdown => {}
+        }
+    }
+
+    /// Loads the cache, emits a snapshot, then refreshes from the network.
+    pub async fn bootstrap(&mut self) {
+        if let Err(err) = self.recover_pending() {
+            tracing::warn!(error = %err, "could not recover pending mutations");
+        }
+
+        self.workspace_gid = self
+            .db
+            .setting("last_workspace_gid")
+            .ok()
+            .flatten()
+            .or_else(|| {
+                self.db.workspaces().ok().and_then(|workspaces| {
+                    workspaces.first().map(|workspace| workspace.gid.clone())
+                })
+            });
+
+        if let Some(gid) = self.db.setting("active_container_gid").ok().flatten() {
+            let is_project = self
+                .db
+                .projects(self.workspace_gid.as_deref().unwrap_or_default())
+                .map(|projects| projects.iter().any(|project| project.gid == gid))
+                .unwrap_or(false);
+            self.container = Some(if is_project {
+                Container::Project { gid }
+            } else {
+                Container::UserTaskList { gid }
+            });
+        }
+
+        self.emit_snapshot();
+
+        let pat = match self.store.get_pat() {
+            Ok(Some(pat)) if !pat.is_empty() => pat,
+            Ok(_) => {
+                self.emit(CoreEvent::AuthRequired { reason: None });
+                return;
+            }
+            Err(err) => {
+                self.emit(CoreEvent::AuthRequired {
+                    reason: Some(err.to_string()),
+                });
+                return;
+            }
+        };
+        let _ = pat;
+
+        let client = match self.client().await {
+            Ok(client) => client,
+            Err(err) => {
+                self.toast(
+                    ToastLevel::Error,
+                    format!("could not start the client: {err}"),
+                );
+                return;
+            }
+        };
+
+        match client.me().await {
+            Ok(me) => {
+                let summary = UserSummary {
+                    gid: me.gid.clone(),
+                    name: me.name.clone().unwrap_or_default(),
+                    email: me.email.clone(),
+                };
+                self.me = Some(summary.clone());
+                self.emit(CoreEvent::AuthSucceeded { me: summary });
+            }
+            Err(err) => {
+                self.handle_api_error(&err, "sign-in failed");
+                return;
+            }
+        }
+
+        match client.workspaces().await {
+            Ok(mut workspaces) => {
+                if let Err(err) = self.db.upsert_workspaces(&workspaces) {
+                    self.toast(ToastLevel::Error, format!("cache write failed: {err}"));
+                }
+                if self.workspace_gid.is_none() {
+                    self.workspace_gid = workspaces.first().map(|workspace| workspace.gid.clone());
+                }
+                if let Some(workspace_gid) = self.workspace_gid.clone() {
+                    self.refresh_workspace(&workspace_gid).await;
+                }
+                self.emit_snapshot();
+                workspaces.clear();
+            }
+            Err(err) => self.handle_api_error(&err, "could not list workspaces"),
+        }
+
+        if let Some(container) = self.container.clone() {
+            self.refresh_container().await;
+            let _ = container;
+        }
+    }
+
+    fn emit_snapshot(&mut self) {
+        let workspaces = self.db.workspaces().unwrap_or_default();
+        let workspace_gid = self.workspace_gid.clone();
+        let projects = workspace_gid
+            .as_deref()
+            .and_then(|gid| self.db.projects(gid).ok())
+            .unwrap_or_default();
+        let users = workspace_gid
+            .as_deref()
+            .and_then(|gid| self.db.users(gid).ok())
+            .unwrap_or_default();
+        self.emit(CoreEvent::SnapshotLoaded {
+            workspaces,
+            active_workspace_gid: workspace_gid,
+            projects,
+            users,
+            active_container_gid: self.container.as_ref().map(|c| c.gid().to_string()),
+            view_id: self.view_id,
+            sections: self.current_sections(),
+            tasks: self.current_tasks(),
+            searchable_tasks: self.search_entries(),
+            view_mode: self.view_mode(),
+        });
+    }
+
+    async fn refresh_workspace(&mut self, workspace_gid: &str) {
+        let client = match self.client().await {
+            Ok(client) => client,
+            Err(_) => return,
+        };
+
+        let mut users: Vec<UserSummary> = Vec::new();
+        match client.users(workspace_gid).await {
+            Ok(list) => {
+                for user in &list {
+                    if let Err(err) = self.db.upsert_user(workspace_gid, user) {
+                        tracing::warn!(error = %err, "could not cache a user");
+                    }
+                }
+                users = list
+                    .iter()
+                    .map(|user| UserSummary {
+                        gid: user.gid.clone(),
+                        name: user.name.clone().unwrap_or_default(),
+                        email: user.email.clone(),
+                    })
+                    .collect();
+            }
+            Err(err) => self.handle_api_error(&err, "could not list workspace users"),
+        }
+
+        let projects: Vec<ProjectSummary> = match client.projects(workspace_gid).await {
+            Ok(list) => {
+                if let Err(err) = self.db.upsert_projects(workspace_gid, &list) {
+                    self.toast(ToastLevel::Error, format!("cache write failed: {err}"));
+                }
+                list.iter()
+                    .map(|project| ProjectSummary {
+                        gid: project.gid.clone(),
+                        name: project.name.clone().unwrap_or_default(),
+                        color: project.color.clone(),
+                        archived: project.archived,
+                    })
+                    .collect()
+            }
+            Err(err) => {
+                self.handle_api_error(&err, "could not list projects");
+                self.db.projects(workspace_gid).unwrap_or_default()
+            }
+        };
+
+        if users.is_empty() {
+            users = self.db.users(workspace_gid).unwrap_or_default();
+        }
+
+        self.emit(CoreEvent::WorkspaceDataUpdated {
+            workspace_gid: workspace_gid.to_string(),
+            projects,
+            users,
+        });
+    }
+
+    // ------------------------------------------------------------- selection
+
+    async fn select_project(&mut self, view_id: ViewId, project_gid: String) {
+        self.view_id = self.view_id.max(view_id);
+        self.container = Some(Container::Project {
+            gid: project_gid.clone(),
+        });
+        let _ = self.db.set_setting("active_container_gid", &project_gid);
+
+        self.emit(CoreEvent::ViewTasksLoaded {
+            view_id: self.view_id,
+            container_gid: project_gid.clone(),
+            sections: self.current_sections(),
+            tasks: self.current_tasks(),
+            from_cache: true,
+        });
+
+        self.refresh_container().await;
+    }
+
+    async fn select_my_tasks(&mut self, view_id: ViewId, workspace_gid: String) {
+        self.view_id = self.view_id.max(view_id);
+        self.workspace_gid = Some(workspace_gid.clone());
+
+        let client = match self.client().await {
+            Ok(client) => client,
+            Err(_) => return,
+        };
+        let me = match &self.me {
+            Some(me) => me.gid.clone(),
+            None => match client.me().await {
+                Ok(me) => {
+                    self.me = Some(UserSummary {
+                        gid: me.gid.clone(),
+                        name: me.name.clone().unwrap_or_default(),
+                        email: me.email.clone(),
+                    });
+                    me.gid
+                }
+                Err(err) => {
+                    self.handle_api_error(&err, "could not resolve the current user");
+                    return;
+                }
+            },
+        };
+
+        let cached = self
+            .db
+            .setting(&utl_setting_key(&workspace_gid))
+            .ok()
+            .flatten();
+        if let Some(gid) = cached.clone() {
+            self.container = Some(Container::UserTaskList { gid });
+            self.emit(CoreEvent::ViewTasksLoaded {
+                view_id: self.view_id,
+                container_gid: cached.unwrap_or_default(),
+                sections: Vec::new(),
+                tasks: self.current_tasks(),
+                from_cache: true,
+            });
+        }
+
+        match client.user_task_list(&me, &workspace_gid).await {
+            Ok(task_list) => {
+                let _ = self
+                    .db
+                    .set_setting(&utl_setting_key(&workspace_gid), &task_list.gid);
+                let _ = self.db.set_setting("active_container_gid", &task_list.gid);
+                self.container = Some(Container::UserTaskList {
+                    gid: task_list.gid.clone(),
+                });
+                self.refresh_container().await;
+            }
+            Err(err) => self.handle_api_error(&err, "could not resolve My Tasks"),
+        }
+    }
+
+    async fn select_task(&mut self, requested_gid: String, task_gid: String) {
+        let container_gid = self.container.as_ref().map(|c| c.gid().to_string());
+
+        let cached_detail = self
+            .db
+            .task_detail(&task_gid, container_gid.as_deref())
+            .ok()
+            .flatten();
+        if let Some(detail) = cached_detail {
+            self.emit(CoreEvent::TaskDetailLoaded {
+                requested_gid: requested_gid.clone(),
+                task: detail,
+                subtasks: self.db.subtasks(&task_gid).unwrap_or_default(),
+                stories: self.db.stories(&task_gid).unwrap_or_default(),
+            });
+        }
+
+        let client = match self.client().await {
+            Ok(client) => client,
+            Err(_) => return,
+        };
+
+        match client.task(&task_gid).await {
+            Ok(task) => {
+                if let Err(err) = self.db.upsert_task(&task) {
+                    self.toast(ToastLevel::Error, format!("cache write failed: {err}"));
+                }
+            }
+            Err(err) => {
+                self.handle_api_error(&err, "could not load the task");
+                return;
+            }
+        }
+
+        let subtasks = match client.subtasks(&task_gid).await {
+            Ok(list) => {
+                for task in &list {
+                    if let Err(err) = self.db.upsert_task(task) {
+                        tracing::warn!(error = %err, "could not cache a subtask");
+                    }
+                }
+                self.db.subtasks(&task_gid).unwrap_or_default()
+            }
+            Err(_) => self.db.subtasks(&task_gid).unwrap_or_default(),
+        };
+
+        if let Ok(stories) = client.stories(&task_gid).await {
+            for story in &stories {
+                if let Err(err) = self.db.upsert_story(story, &task_gid) {
+                    tracing::warn!(error = %err, "could not cache a story");
+                }
+            }
+        }
+
+        if let Some(detail) = self
+            .db
+            .task_detail(&task_gid, container_gid.as_deref())
+            .ok()
+            .flatten()
+        {
+            self.emit(CoreEvent::TaskDetailLoaded {
+                requested_gid,
+                task: detail,
+                subtasks,
+                stories: self.db.stories(&task_gid).unwrap_or_default(),
+            });
+        }
+    }
+
+    // ------------------------------------------------------------ mutations
+
+    fn snapshot_inverse(&self, task_gid: &str) -> Option<InverseOp> {
+        let item = self.db.task_item(task_gid).ok().flatten()?;
+        let detail = self.db.task_detail(task_gid, None).ok().flatten();
+        Some(InverseOp::RestoreTask {
+            gid: task_gid.to_string(),
+            name: item.name,
+            completed: item.completed,
+            due_on: item.due_on,
+            due_at: item.due_at,
+            assignee_gid: detail.as_ref().and_then(|detail| {
+                detail
+                    .assignee
+                    .as_ref()
+                    .map(|assignee| assignee.gid.clone())
+            }),
+            assignee_name: item.assignee_name,
+            notes_md: detail.map(|detail| detail.notes_md),
+            modified_at: item.modified_at,
+        })
+    }
+
+    fn emit_task_updated(&self, task_gid: &str) {
+        if let Ok(Some(task)) = self.db.task_item(task_gid) {
+            self.emit(CoreEvent::TaskUpdated { task, detail: None });
+        }
+    }
+
+    fn container_gid(&self) -> Option<String> {
+        self.container
+            .as_ref()
+            .map(|container| container.gid().to_string())
+    }
+
+    fn settle(&mut self, op_id: u64, task_gid: &str, server: &asana_api::Task) {
+        if let Err(err) = self.db.upsert_task(server) {
+            self.toast(ToastLevel::Error, format!("cache write failed: {err}"));
+        }
+        let _ = self.db.set_task_pending(task_gid, false);
+        self.queue.complete(op_id);
+        if let (Some(modified_at), Some(container)) =
+            (server.modified_at.as_deref(), self.container_gid())
+        {
+            self.echo.record(task_gid, modified_at, &container);
+        }
+        self.emit_task_updated(task_gid);
+    }
+
+    fn fail_mutation(
+        &mut self,
+        op_id: u64,
+        task_gid: &str,
+        inverse: InverseOp,
+        error: ApiError,
+        context: &str,
+    ) {
+        self.queue.complete(op_id);
+        let cascaded = self.queue.drop_queue(task_gid);
+        let mut undo = vec![inverse];
+        undo.extend(cascaded);
+        for operation in undo {
+            if let Err(err) = self.db.apply_inverse(&operation) {
+                tracing::error!(error = %err, "could not roll back an optimistic mutation");
+            }
+        }
+        let _ = self.db.set_task_pending(task_gid, false);
+        self.emit_task_updated(task_gid);
+        self.handle_api_error(&error, context);
+    }
+
+    async fn toggle_complete(&mut self, task_gid: String, completed: bool) {
+        let Some(inverse) = self.snapshot_inverse(&task_gid) else {
+            self.toast(ToastLevel::Warning, "that task is no longer cached");
+            return;
+        };
+        if let Err(err) = self.db.set_task_completed(&task_gid, completed) {
+            self.toast(ToastLevel::Error, format!("cache write failed: {err}"));
+            return;
+        }
+        let _ = self.db.set_task_pending(&task_gid, true);
+        let op_id = self.queue.enqueue(&task_gid, inverse.clone());
+        self.emit_task_updated(&task_gid);
+
+        let client = match self.client().await {
+            Ok(client) => client,
+            Err(err) => {
+                self.fail_mutation(
+                    op_id,
+                    &task_gid,
+                    inverse,
+                    ApiError::Malformed {
+                        message: err.to_string(),
+                    },
+                    "could not reach Asana",
+                );
+                return;
+            }
+        };
+
+        let patch = TaskPatch {
+            completed: Some(completed),
+            ..Default::default()
+        };
+        match client.update_task(&task_gid, patch).await {
+            Ok(server) => self.settle(op_id, &task_gid, &server),
+            Err(error) => self.fail_mutation(
+                op_id,
+                &task_gid,
+                inverse,
+                error,
+                "could not update the task",
+            ),
+        }
+    }
+
+    async fn update_task(
+        &mut self,
+        task_gid: String,
+        name: Option<String>,
+        notes: Option<String>,
+        due: Option<DueUpdate>,
+        assignee_gid: Option<Option<String>>,
+    ) {
+        let Some(inverse) = self.snapshot_inverse(&task_gid) else {
+            self.toast(ToastLevel::Warning, "that task is no longer cached");
+            return;
+        };
+
+        let mut patch = TaskPatch::default();
+        if let Some(name) = &name {
+            patch.name = Some(name.clone());
+            let _ = self.db.set_task_name(&task_gid, name);
+        }
+        if let Some(notes) = &notes {
+            patch.notes = Some(notes.clone());
+            let _ = self.db.set_task_notes(&task_gid, Some(notes), None);
+        }
+        if let Some(due) = &due {
+            patch.due = Some(due_field(due));
+            let (due_on, due_at) = match due {
+                DueUpdate::Date(value) => (Some(value.clone()), None),
+                DueUpdate::DateTime(value) => (None, Some(value.clone())),
+                DueUpdate::Clear => (None, None),
+            };
+            let _ = self
+                .db
+                .set_task_due(&task_gid, due_on.as_deref(), due_at.as_deref());
+        }
+        if let Some(assignee) = &assignee_gid {
+            match assignee {
+                Some(gid) => {
+                    patch.assignee = Some(Some(gid.clone()));
+                    let name = self.user_name(gid);
+                    let _ = self
+                        .db
+                        .set_task_assignee(&task_gid, Some(gid), name.as_deref());
+                }
+                None => {
+                    patch.assignee = Some(None);
+                    let _ = self.db.set_task_assignee(&task_gid, None, None);
+                }
+            }
+        }
+
+        if patch.is_empty() {
+            return;
+        }
+
+        let _ = self.db.set_task_pending(&task_gid, true);
+        let op_id = self.queue.enqueue(&task_gid, inverse.clone());
+        self.emit_task_updated(&task_gid);
+
+        let client = match self.client().await {
+            Ok(client) => client,
+            Err(err) => {
+                self.fail_mutation(
+                    op_id,
+                    &task_gid,
+                    inverse,
+                    ApiError::Malformed {
+                        message: err.to_string(),
+                    },
+                    "could not reach Asana",
+                );
+                return;
+            }
+        };
+
+        match client.update_task(&task_gid, patch).await {
+            Ok(server) => self.settle(op_id, &task_gid, &server),
+            Err(error) => {
+                self.fail_mutation(op_id, &task_gid, inverse, error, "could not save the task")
+            }
+        }
+    }
+
+    fn user_name(&self, gid: &str) -> Option<String> {
+        let workspace = self.workspace_gid.clone()?;
+        self.db
+            .users(&workspace)
+            .ok()
+            .and_then(|users| users.into_iter().find(|user| user.gid == gid))
+            .map(|user| user.name)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn create_task(
+        &mut self,
+        container_gid: Option<String>,
+        section_gid: Option<String>,
+        parent_gid: Option<String>,
+        name: String,
+        notes: Option<String>,
+        due: Option<DueUpdate>,
+        assignee_gid: Option<String>,
+    ) {
+        let container_gid = container_gid.or_else(|| self.container_gid());
+        let temp_gid = format!("temp:{}", uuid::Uuid::new_v4());
+        let due_on = match &due {
+            Some(DueUpdate::Date(value)) => Some(value.clone()),
+            _ => None,
+        };
+
+        if let Err(err) = self.db.insert_temp_task(
+            &temp_gid,
+            container_gid.as_deref(),
+            section_gid.as_deref(),
+            &name,
+            due_on.as_deref(),
+        ) {
+            self.toast(ToastLevel::Error, format!("cache write failed: {err}"));
+            return;
+        }
+
+        if let Ok(Some(task)) = self.db.task_item(&temp_gid) {
+            self.emit(CoreEvent::TaskCreated {
+                container_gid: container_gid.clone(),
+                temp_gid: Some(temp_gid.clone()),
+                task,
+            });
+        }
+
+        let client = match self.client().await {
+            Ok(client) => client,
+            Err(err) => {
+                let _ = self.db.delete_task(&temp_gid);
+                self.emit(CoreEvent::TaskDeleted { task_gid: temp_gid });
+                self.toast(ToastLevel::Error, err.to_string());
+                return;
+            }
+        };
+
+        let project_gid = match &self.container {
+            Some(Container::Project { gid }) => Some(gid.clone()),
+            _ => None,
+        };
+        let new_task = NewTask {
+            name,
+            projects: container_gid
+                .clone()
+                .filter(|gid| project_gid.as_deref() == Some(gid.as_str()))
+                .into_iter()
+                .collect(),
+            section: section_gid,
+            parent: parent_gid,
+            notes,
+            due: due.as_ref().map(due_field),
+            assignee: assignee_gid,
+            workspace: self.workspace_gid.clone(),
+        };
+
+        match client.create_task(&new_task).await {
+            Ok(server) => {
+                let _ = self.db.delete_task(&temp_gid);
+                if let Err(err) = self.db.upsert_task(&server) {
+                    self.toast(ToastLevel::Error, format!("cache write failed: {err}"));
+                }
+                self.emit(CoreEvent::TempIdReplaced {
+                    temp_gid,
+                    gid: server.gid.clone(),
+                });
+                self.emit_task_updated(&server.gid);
+            }
+            Err(error) => {
+                let _ = self.db.delete_task(&temp_gid);
+                self.emit(CoreEvent::TaskDeleted { task_gid: temp_gid });
+                self.handle_api_error(&error, "could not create the task");
+            }
+        }
+    }
+
+    async fn move_task(
+        &mut self,
+        container_gid: String,
+        task_gid: String,
+        target_section_gid: String,
+    ) {
+        let previous = self.db.membership(&task_gid, &container_gid).ok().flatten();
+        let inverse = InverseOp::RestoreMembership {
+            task_gid: task_gid.clone(),
+            container_gid: container_gid.clone(),
+            section_gid: previous.as_ref().and_then(|(section, _)| section.clone()),
+            position: previous
+                .as_ref()
+                .map(|(_, position)| *position)
+                .unwrap_or(0),
+        };
+
+        let next_position = previous
+            .as_ref()
+            .map(|(_, position)| *position)
+            .unwrap_or_default();
+        if let Err(err) = self.db.set_membership_section(
+            &task_gid,
+            &container_gid,
+            Some(&target_section_gid),
+            next_position,
+        ) {
+            self.toast(ToastLevel::Error, format!("cache write failed: {err}"));
+            return;
+        }
+        let _ = self.db.set_task_pending(&task_gid, true);
+        let op_id = self.queue.enqueue(&task_gid, inverse.clone());
+        self.emit_task_updated(&task_gid);
+
+        let (kind, target_project) = match &self.container {
+            Some(Container::Project { gid }) => (ContainerKind::Project, gid.clone()),
+            Some(Container::UserTaskList { .. }) => (ContainerKind::UserTaskList, String::new()),
+            None => return,
+        };
+
+        let client = match self.client().await {
+            Ok(client) => client,
+            Err(err) => {
+                self.fail_mutation(
+                    op_id,
+                    &task_gid,
+                    inverse,
+                    ApiError::Malformed {
+                        message: err.to_string(),
+                    },
+                    "could not reach Asana",
+                );
+                return;
+            }
+        };
+
+        match client
+            .move_task_to_section(
+                &task_gid,
+                kind,
+                &container_gid,
+                &target_project,
+                &target_section_gid,
+            )
+            .await
+        {
+            Ok(()) => {
+                if let Ok(task) = client.task(&task_gid).await {
+                    self.settle(op_id, &task_gid, &task);
+                } else {
+                    self.queue.complete(op_id);
+                    let _ = self.db.set_task_pending(&task_gid, false);
+                    self.emit_task_updated(&task_gid);
+                }
+            }
+            Err(error) => {
+                self.fail_mutation(op_id, &task_gid, inverse, error, "could not move the task")
+            }
+        }
+    }
+
+    async fn add_comment(&mut self, task_gid: String, text: String) {
+        let temp_gid = format!("temp:{}", uuid::Uuid::new_v4());
+        let created_at = Utc::now().to_rfc3339();
+        if let Err(err) = self
+            .db
+            .insert_temp_story(&temp_gid, &task_gid, &text, Some(&created_at))
+        {
+            self.toast(ToastLevel::Error, format!("cache write failed: {err}"));
+            return;
+        }
+        if let Ok(stories) = self.db.stories(&task_gid)
+            && let Some(story) = stories.into_iter().find(|story| story.gid == temp_gid)
+        {
+            self.emit(CoreEvent::StoryAdded {
+                task_gid: task_gid.clone(),
+                temp_gid: Some(temp_gid.clone()),
+                story,
+            });
+        }
+
+        let client = match self.client().await {
+            Ok(client) => client,
+            Err(err) => {
+                let _ = self.db.delete_story(&temp_gid);
+                self.toast(ToastLevel::Error, err.to_string());
+                return;
+            }
+        };
+
+        match client.add_comment(&task_gid, &text).await {
+            Ok(story) => {
+                let _ = self.db.delete_story(&temp_gid);
+                if let Err(err) = self.db.upsert_story(&story, &task_gid) {
+                    self.toast(ToastLevel::Error, format!("cache write failed: {err}"));
+                }
+                self.emit(CoreEvent::TempIdReplaced {
+                    temp_gid,
+                    gid: story.gid.clone(),
+                });
+                if let Ok(stories) = self.db.stories(&task_gid)
+                    && let Some(item) = stories.into_iter().find(|item| item.gid == story.gid)
+                {
+                    self.emit(CoreEvent::StoryAdded {
+                        task_gid: task_gid.clone(),
+                        temp_gid: None,
+                        story: item,
+                    });
+                }
+            }
+            Err(error) => {
+                let _ = self.db.delete_story(&temp_gid);
+                self.handle_api_error(&error, "could not post the comment");
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ sync
+
+    async fn refresh_container(&mut self) {
+        let Some(container) = self.container.clone() else {
+            return;
+        };
+        let client = match self.client().await {
+            Ok(client) => client,
+            Err(_) => return,
+        };
+
+        self.emit(CoreEvent::SyncStateChanged {
+            syncing: true,
+            last_synced_at: self.last_synced_at,
+            progress: None,
+        });
+
+        let result: Result<(), ApiError> = match &container {
+            Container::Project { gid } => {
+                let sections = client.sections(gid).await;
+                match sections {
+                    Ok(sections) => {
+                        if let Err(err) = self.db.replace_sections(gid, &sections) {
+                            self.toast(ToastLevel::Error, format!("cache write failed: {err}"));
+                        }
+                    }
+                    Err(error) => {
+                        self.handle_api_error(&error, "could not list sections");
+                        return;
+                    }
+                }
+                client.project_tasks(gid).await.map(|tasks| {
+                    if let Err(err) = self.db.replace_container_tasks(gid, &tasks) {
+                        self.toast(ToastLevel::Error, format!("cache write failed: {err}"));
+                    }
+                })
+            }
+            Container::UserTaskList { gid } => {
+                client.user_task_list_tasks(gid).await.map(|tasks| {
+                    if let Err(err) = self.db.replace_container_tasks(gid, &tasks) {
+                        self.toast(ToastLevel::Error, format!("cache write failed: {err}"));
+                    }
+                })
+            }
+        };
+
+        match result {
+            Ok(()) => {
+                self.last_synced_at = Some(Utc::now().timestamp());
+                self.emit(CoreEvent::ViewTasksLoaded {
+                    view_id: self.view_id,
+                    container_gid: container.gid().to_string(),
+                    sections: self.current_sections(),
+                    tasks: self.current_tasks(),
+                    from_cache: false,
+                });
+                if let Container::Project { gid } = &container {
+                    self.establish_sync_token(&client, gid).await;
+                }
+            }
+            Err(error) => self.handle_api_error(&error, "could not refresh the view"),
+        }
+
+        self.emit(CoreEvent::SyncStateChanged {
+            syncing: false,
+            last_synced_at: self.last_synced_at,
+            progress: None,
+        });
+    }
+
+    async fn establish_sync_token(&mut self, client: &AsanaClient, project_gid: &str) {
+        match client.get_events(project_gid, None).await {
+            Err(ApiError::Sync(asana_api::SyncError::TokenExpired { fresh_token })) => {
+                if let Err(err) =
+                    self.db
+                        .set_sync_token(project_gid, &fresh_token, Utc::now().timestamp())
+                {
+                    tracing::warn!(error = %err, "could not store the sync token");
+                }
+            }
+            Ok(page) => {
+                let _ = self
+                    .db
+                    .set_sync_token(project_gid, &page.sync, Utc::now().timestamp());
+            }
+            Err(error) => tracing::debug!(%error, "could not establish a sync token"),
+        }
+    }
+
+    /// Runs one delta-sync tick for the selected container.
+    pub async fn poll_once(&mut self) {
+        if !self.focused {
+            return;
+        }
+        let Some(container) = self.container.clone() else {
+            return;
+        };
+        if matches!(container, Container::UserTaskList { .. }) {
+            // /events does not support user task lists: periodic re-fetch instead.
+            self.refresh_container().await;
+            return;
+        }
+        let Container::Project { gid: project_gid } = container.clone() else {
+            return;
+        };
+
+        let client = match self.client().await {
+            Ok(client) => client,
+            Err(_) => return,
+        };
+
+        let now = Utc::now().timestamp();
+        let stored = self.db.sync_token(&project_gid).ok().flatten();
+        let mut token = match stored {
+            Some((token, updated_at))
+                if !token_is_stale(updated_at, now, self.config.token_ttl) =>
+            {
+                Some(token)
+            }
+            _ => None,
+        };
+
+        if token.is_none() {
+            self.refresh_container().await;
+            return;
+        }
+
+        let mut events = Vec::new();
+        for _ in 0..10 {
+            match client.get_events(&project_gid, token.as_deref()).await {
+                Ok(page) => {
+                    events.extend(page.events);
+                    token = Some(page.sync.clone());
+                    let _ =
+                        self.db
+                            .set_sync_token(&project_gid, &page.sync, Utc::now().timestamp());
+                    if !page.has_more {
+                        break;
+                    }
+                }
+                Err(ApiError::Sync(asana_api::SyncError::TokenExpired { fresh_token })) => {
+                    let _ =
+                        self.db
+                            .set_sync_token(&project_gid, &fresh_token, Utc::now().timestamp());
+                    self.refresh_container().await;
+                    return;
+                }
+                Err(error) => {
+                    self.handle_api_error(&error, "could not poll for changes");
+                    return;
+                }
+            }
+        }
+
+        let delta = classify(&events, &project_gid);
+        if delta.is_empty() {
+            self.emit(CoreEvent::SyncStateChanged {
+                syncing: false,
+                last_synced_at: self.last_synced_at,
+                progress: None,
+            });
+            return;
+        }
+
+        for task_gid in &delta.deleted {
+            if let Err(err) = self.db.delete_task(task_gid) {
+                tracing::warn!(error = %err, "could not delete a cached task");
+            }
+            self.emit(CoreEvent::TaskDeleted {
+                task_gid: task_gid.clone(),
+            });
+        }
+
+        for task_gid in &delta.removed {
+            if let Err(err) = self.db.delete_membership(task_gid, &project_gid) {
+                tracing::warn!(error = %err, "could not drop a membership");
+            }
+        }
+
+        if needs_full_refresh(&delta) {
+            self.refresh_container().await;
+        } else {
+            for task_gid in delta.refetch_gids() {
+                match client.task(&task_gid).await {
+                    Ok(task) => {
+                        if self.echo.is_echo(&task_gid, task.modified_at.as_deref()) {
+                            continue;
+                        }
+                        if let Err(err) = self.db.upsert_task(&task) {
+                            tracing::warn!(error = %err, "could not cache a changed task");
+                            continue;
+                        }
+                        self.emit_task_updated(&task_gid);
+                    }
+                    Err(ApiError::NotFound) => {
+                        let _ = self.db.delete_task(&task_gid);
+                        self.emit(CoreEvent::TaskDeleted {
+                            task_gid: task_gid.clone(),
+                        });
+                    }
+                    Err(error) => self.handle_api_error(&error, "could not refresh a task"),
+                }
+            }
+            self.emit(CoreEvent::ViewTasksLoaded {
+                view_id: self.view_id,
+                container_gid: project_gid.clone(),
+                sections: self.current_sections(),
+                tasks: self.current_tasks(),
+                from_cache: false,
+            });
+        }
+
+        self.echo.clear_container(&project_gid);
+        self.last_synced_at = Some(Utc::now().timestamp());
+        self.emit(CoreEvent::SyncStateChanged {
+            syncing: false,
+            last_synced_at: self.last_synced_at,
+            progress: None,
+        });
+    }
+
+    fn recover_pending(&mut self) -> Result<(), crate::db::DbError> {
+        for (task_gid, raw_json) in self.db.pending_tasks()? {
+            match raw_json {
+                Some(raw) if !raw.is_empty() => {
+                    tracing::warn!(task = %task_gid, "restoring an optimistic mutation after a crash");
+                    self.db.restore_from_raw_json(&task_gid, &raw)?;
+                }
+                _ => self.db.set_task_pending(&task_gid, false)?,
+            }
+        }
+        Ok(())
+    }
+}
+
+fn due_field(due: &DueUpdate) -> DueField {
+    match due {
+        DueUpdate::Date(value) => DueField::Date(value.clone()),
+        DueUpdate::DateTime(value) => DueField::DateTime(value.clone()),
+        DueUpdate::Clear => DueField::Clear,
+    }
+}
+
+/// Handle to a running core engine.
+pub struct CoreHandle {
+    /// Send commands into the core.
+    pub commands: tokio::sync::mpsc::UnboundedSender<CoreCommand>,
+    /// Receive events from the core.
+    pub events: async_channel::Receiver<CoreEvent>,
+}
+
+/// Spawns the dedicated core thread and its Tokio runtime.
+pub fn spawn(config: EngineConfig, store: Arc<dyn TokenStore>) -> std::io::Result<CoreHandle> {
+    let (command_tx, mut command_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (event_tx, event_rx) = async_channel::bounded(1024);
+
+    std::thread::Builder::new()
+        .name("asana-core".to_string())
+        .spawn(move || {
+            let runtime = match tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                Ok(runtime) => runtime,
+                Err(err) => {
+                    tracing::error!(error = %err, "could not build the core runtime");
+                    return;
+                }
+            };
+
+            runtime.block_on(async move {
+                let db = match Db::open(&config.db_path) {
+                    Ok(db) => db,
+                    Err(err) => {
+                        tracing::error!(error = %err, "could not open the cache");
+                        return;
+                    }
+                };
+                let poll_interval = config.poll_interval;
+                let mut engine = Engine::new(config, db, store, event_tx);
+
+                let mut ticker = tokio::time::interval(poll_interval);
+                ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+
+                loop {
+                    tokio::select! {
+                        command = command_rx.recv() => match command {
+                            Some(CoreCommand::Shutdown) | None => break,
+                            Some(command) => engine.handle(command).await,
+                        },
+                        _ = ticker.tick() => engine.poll_once().await,
+                    }
+                }
+
+                if let Err(err) = engine.db.checkpoint() {
+                    tracing::warn!(error = %err, "could not checkpoint the cache");
+                }
+            });
+        })?;
+
+    Ok(CoreHandle {
+        commands: command_tx,
+        events: event_rx,
+    })
+}

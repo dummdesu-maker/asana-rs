@@ -12,7 +12,7 @@ records the review that produced it.
 | Milestone | Scope | State |
 |-----------|-------|-------|
 | 1 | Workspace, CI, pinned OAS, `asana-api` client | **implemented** |
-| 2 | SQLite cache, keyring auth, optimistic sync engine | not started |
+| 2 | SQLite cache, keyring auth, optimistic sync engine | **implemented** |
 | 3 | GPUI shell, auth gate, sidebar, list view | not started |
 | 4 | Task drawer, quick add, command palette | not started |
 | 5 | Kanban board, release polish | not started |
@@ -55,6 +55,33 @@ crates/
   tree is a build-artifact concern, and hand-written types keep this milestone's
   gate verifiable end to end. `scripts/trim_oas.py` is ready for
   either path; swapping in generated types will not change the client API.
+
+## Core engine (Milestone 2)
+
+| Module | Responsibility |
+|--------|----------------|
+| `protocol.rs` | `CoreCommand` / `CoreEvent`, payload structs, `ViewId`, `DueUpdate` |
+| `db.rs` | schema v1 with `user_version` migrations, WAL pragmas, multi-homed `task_memberships`, synthesized section order, `raw_json` authority |
+| `auth.rs` | `TokenStore` trait, `KeyringTokenStore` (OS keychain), `MemoryTokenStore` (tests), redacted `SecretString` |
+| `optimistic.rs` | per-task FIFO queue, `InverseOp` rollback, cascade-on-failure, echo-suppression registry |
+| `sync.rs` | event classification, `has_more` drain policy, 24 h sync-token expiry, full-refresh threshold |
+| `engine.rs` | command handling, optimistic mutations, delta polling, crash recovery, `spawn()` thread + Tokio runtime |
+
+Behaviour worth knowing:
+
+- One OS thread owns the Tokio runtime, the HTTP client **and** the SQLite connection; the UI only sees events.
+- Every optimistic mutation records an inverse operation and persists `sync_pending` before any network call. On startup, `Init` restores pending rows from the last authoritative payload, so a crash mid-mutation cannot leave a lie on screen.
+- A failed mutation rolls back, drops the rest of that task's queue and toasts; `401` additionally clears the PAT and re-opens the auth gate.
+- Delta sync drains `has_more` up to ten pages per tick, applies `deleted` / `removed` / `undeleted` tombstones, refetches up to 20 tasks individually and falls back to a full container refresh beyond that.
+- My Tasks (user task lists) are not event-capable, so that view re-fetches every tick instead of calling `/events`.
+
+Testing: 31 tests total (14 transport, 12 cache/optimistic/sync, 5 engine) run without a keychain or network.
+
+```rust
+let handle = asana_core::spawn(config, Arc::new(KeyringTokenStore::new()))?;
+handle.commands.send(CoreCommand::Init)?;
+while let Ok(event) = handle.events.recv().await { /* apply to the UI */ }
+```
 
 ## Commands
 

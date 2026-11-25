@@ -1,9 +1,9 @@
 //! Asana resource models used by the Milestone 1 endpoints.
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 /// The `next_page` object of a paginated response.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub struct NextPage {
     #[serde(default)]
     pub offset: String,
@@ -14,7 +14,7 @@ pub struct NextPage {
 }
 
 /// Response envelope for single resources and lists.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct DataEnvelope<T> {
     pub data: T,
     #[serde(default)]
@@ -22,7 +22,7 @@ pub struct DataEnvelope<T> {
 }
 
 /// Asana user.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub struct User {
     pub gid: String,
     #[serde(default)]
@@ -32,7 +32,7 @@ pub struct User {
 }
 
 /// Asana workspace.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub struct Workspace {
     pub gid: String,
     #[serde(default)]
@@ -42,7 +42,7 @@ pub struct Workspace {
 }
 
 /// Asana project.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub struct Project {
     pub gid: String,
     #[serde(default)]
@@ -54,7 +54,7 @@ pub struct Project {
 }
 
 /// Asana section.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub struct Section {
     pub gid: String,
     #[serde(default)]
@@ -62,7 +62,7 @@ pub struct Section {
 }
 
 /// A task's membership in a project, and the section it sits in there.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub struct Membership {
     #[serde(default)]
     pub project: Option<Project>,
@@ -71,7 +71,7 @@ pub struct Membership {
 }
 
 /// Asana task.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub struct Task {
     pub gid: String,
     #[serde(default)]
@@ -101,7 +101,7 @@ pub struct Task {
 }
 
 /// The authenticated user's task list for a workspace ("My Tasks").
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub struct UserTaskList {
     pub gid: String,
     #[serde(default)]
@@ -109,7 +109,7 @@ pub struct UserTaskList {
 }
 
 /// A story (comment or system message) on a task.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub struct Story {
     pub gid: String,
     #[serde(default)]
@@ -125,7 +125,7 @@ pub struct Story {
 }
 
 /// Reference to the resource that triggered an event.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub struct EventResource {
     #[serde(default)]
     pub gid: Option<String>,
@@ -136,7 +136,7 @@ pub struct EventResource {
 }
 
 /// One element of an `/events` page.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub struct Event {
     #[serde(default)]
     pub gid: Option<String>,

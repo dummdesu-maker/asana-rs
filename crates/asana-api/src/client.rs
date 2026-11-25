@@ -12,7 +12,9 @@ use tokio::sync::{Mutex, Semaphore};
 use tracing::{debug, warn};
 
 use crate::error::{ApiError, AsanaErrorDetail, SyncError};
-use crate::models::{DataEnvelope, Event, Project, Section, Task, User, UserTaskList, Workspace};
+use crate::models::{
+    DataEnvelope, Event, Project, Section, Story, Task, User, UserTaskList, Workspace,
+};
 use crate::{BASE_URL, TASK_DETAIL_FIELDS, TASK_LIST_FIELDS};
 
 /// Maximum number of concurrent in-flight requests.
@@ -46,6 +48,99 @@ pub struct EventsPage {
     pub sync: String,
     /// Whether Asana has more events for this token (100-event cap).
     pub has_more: bool,
+}
+
+/// A due-date update. Asana treats `due_on` and `due_at` as mutually exclusive,
+/// so every variant clears the other field.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DueField {
+    /// Calendar date, `YYYY-MM-DD`.
+    Date(String),
+    /// UTC instant, RFC 3339.
+    DateTime(String),
+    /// Clear both due fields.
+    Clear,
+}
+
+impl DueField {
+    fn apply(&self, data: &mut serde_json::Map<String, Value>) {
+        match self {
+            DueField::Date(value) => {
+                data.insert("due_on".to_string(), Value::String(value.clone()));
+                data.insert("due_at".to_string(), Value::Null);
+            }
+            DueField::DateTime(value) => {
+                data.insert("due_at".to_string(), Value::String(value.clone()));
+                data.insert("due_on".to_string(), Value::Null);
+            }
+            DueField::Clear => {
+                data.insert("due_on".to_string(), Value::Null);
+                data.insert("due_at".to_string(), Value::Null);
+            }
+        }
+    }
+}
+
+/// Fields for creating a task.
+#[derive(Debug, Clone, Default)]
+pub struct NewTask {
+    pub name: String,
+    pub projects: Vec<String>,
+    pub section: Option<String>,
+    pub parent: Option<String>,
+    pub notes: Option<String>,
+    pub due: Option<DueField>,
+    pub assignee: Option<String>,
+    /// Required when the task is created outside a project ("My Tasks").
+    pub workspace: Option<String>,
+}
+
+/// Fields for patching an existing task.
+#[derive(Debug, Clone, Default)]
+pub struct TaskPatch {
+    pub name: Option<String>,
+    pub notes: Option<String>,
+    pub completed: Option<bool>,
+    pub due: Option<DueField>,
+    /// `None` leaves the assignee alone; `Some(None)` unassigns.
+    pub assignee: Option<Option<String>>,
+}
+
+impl TaskPatch {
+    /// Whether the patch carries anything at all.
+    pub fn is_empty(&self) -> bool {
+        self.name.is_none()
+            && self.notes.is_none()
+            && self.completed.is_none()
+            && self.due.is_none()
+            && self.assignee.is_none()
+    }
+
+    fn into_body(self) -> Value {
+        let mut data = serde_json::Map::new();
+        if let Some(name) = self.name {
+            data.insert("name".to_string(), Value::String(name));
+        }
+        if let Some(notes) = self.notes {
+            data.insert("notes".to_string(), Value::String(notes));
+        }
+        if let Some(completed) = self.completed {
+            data.insert("completed".to_string(), Value::Bool(completed));
+        }
+        if let Some(due) = self.due.as_ref() {
+            due.apply(&mut data);
+        }
+        if let Some(assignee) = self.assignee {
+            data.insert(
+                "assignee".to_string(),
+                match assignee {
+                    Some(gid) => Value::String(gid),
+                    None => Value::Null,
+                },
+            );
+        }
+        Value::Object(data)
+    }
 }
 
 /// Async client for the Asana REST API.
@@ -244,6 +339,114 @@ impl AsanaClient {
                 Ok(())
             }
         }
+    }
+
+    // -------------------------------------------------------------- writes
+
+    /// Creates a task (or a subtask when `parent` is set).
+    pub async fn create_task(&self, task: &NewTask) -> Result<Task, ApiError> {
+        let mut data = serde_json::Map::new();
+        data.insert("name".to_string(), Value::String(task.name.clone()));
+        if !task.projects.is_empty() {
+            data.insert(
+                "projects".to_string(),
+                Value::Array(task.projects.iter().cloned().map(Value::String).collect()),
+            );
+        }
+        if let Some(section) = &task.section {
+            data.insert(
+                "memberships".to_string(),
+                serde_json::json!([{
+                    "project": task.projects.first().cloned().unwrap_or_default(),
+                    "section": section,
+                }]),
+            );
+        }
+        if let Some(notes) = &task.notes {
+            data.insert("notes".to_string(), Value::String(notes.clone()));
+        }
+        if let Some(due) = &task.due {
+            due.apply(&mut data);
+        }
+        if let Some(assignee) = &task.assignee {
+            data.insert("assignee".to_string(), Value::String(assignee.clone()));
+        }
+        if let Some(workspace) = &task.workspace {
+            data.insert("workspace".to_string(), Value::String(workspace.clone()));
+        }
+
+        let path = match &task.parent {
+            Some(parent) => format!("/tasks/{parent}/subtasks"),
+            None => "/tasks".to_string(),
+        };
+        let body = serde_json::json!({ "data": Value::Object(data) });
+        let text = self
+            .send(
+                Method::POST,
+                &path,
+                &[("opt_fields", TASK_DETAIL_FIELDS)],
+                Some(&body),
+            )
+            .await?;
+        let envelope: DataEnvelope<Task> =
+            serde_json::from_str(&text).map_err(|err| ApiError::Malformed {
+                message: format!("expected the created task: {err}"),
+            })?;
+        Ok(envelope.data)
+    }
+
+    /// Patches an existing task.
+    pub async fn update_task(&self, task_gid: &str, patch: TaskPatch) -> Result<Task, ApiError> {
+        let path = format!("/tasks/{task_gid}");
+        let body = serde_json::json!({ "data": patch.into_body() });
+        let text = self
+            .send(
+                Method::PATCH,
+                &path,
+                &[("opt_fields", TASK_DETAIL_FIELDS)],
+                Some(&body),
+            )
+            .await?;
+        let envelope: DataEnvelope<Task> =
+            serde_json::from_str(&text).map_err(|err| ApiError::Malformed {
+                message: format!("expected the updated task: {err}"),
+            })?;
+        Ok(envelope.data)
+    }
+
+    /// Posts a comment on a task.
+    pub async fn add_comment(&self, task_gid: &str, text: &str) -> Result<Story, ApiError> {
+        let path = format!("/tasks/{task_gid}/stories");
+        let body = serde_json::json!({ "data": { "text": text } });
+        let response = self
+            .send(
+                Method::POST,
+                &path,
+                &[(
+                    "opt_fields",
+                    "text,html_text,resource_subtype,created_at,created_by.name",
+                )],
+                Some(&body),
+            )
+            .await?;
+        let envelope: DataEnvelope<Story> =
+            serde_json::from_str(&response).map_err(|err| ApiError::Malformed {
+                message: format!("expected the created story: {err}"),
+            })?;
+        Ok(envelope.data)
+    }
+
+    /// Lists the stories of a task.
+    pub async fn stories(&self, task_gid: &str) -> Result<Vec<Story>, ApiError> {
+        let path = format!("/tasks/{task_gid}/stories");
+        self.get_paginated(
+            &path,
+            &[(
+                "opt_fields",
+                "text,html_text,resource_subtype,created_at,created_by.name",
+            )],
+        )
+        .await
     }
 
     // ------------------------------------------------------------ plumbing

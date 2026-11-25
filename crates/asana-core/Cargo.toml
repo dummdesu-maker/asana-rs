@@ -6,5 +6,24 @@ license.workspace = true
 
 [dependencies]
 asana-api.workspace = true
+async-channel = "2.5"
+chrono = { version = "0.4", features = ["clock", "serde"] }
+htmd = "0.6"
+keyring = { version = "3.6", default-features = false, features = [
+    "apple-native",
+    "windows-native",
+    "sync-secret-service",
+    "crypto-rust",
+] }
+rusqlite = { version = "0.43", features = ["bundled"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
 thiserror = "2.0"
+tokio = { version = "1.40", features = ["macros", "rt-multi-thread", "sync", "time"] }
 tracing = "0.1"
+uuid = { version = "1", features = ["v4"] }
+
+[dev-dependencies]
+tempfile = "3"
+tokio = { version = "1.40", features = ["macros", "rt-multi-thread", "time"] }
+wiremock = "0.6"

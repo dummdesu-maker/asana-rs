@@ -1,0 +1,295 @@
+//! Cache, membership, ordering, overdue and crash-recovery behaviour
+//! (SPEC3 Milestone 2 gate).
+
+use asana_api::{Project, Section, Story, Task, User, Workspace};
+use asana_core::db::Db;
+use asana_core::markdown::{html_to_markdown, notes_to_markdown};
+use asana_core::optimistic::{EchoRegistry, InverseOp, OptimisticQueue};
+use asana_core::sync::{classify, needs_full_refresh, token_is_stale};
+use asana_core::timeutil::is_overdue_at;
+use chrono::{NaiveDate, TimeZone, Utc};
+use serde_json::json;
+
+fn task(value: serde_json::Value) -> Task {
+    serde_json::from_value(value).expect("task fixture")
+}
+
+fn multi_homed() -> Task {
+    task(json!({
+        "gid": "t1",
+        "name": "Shared task",
+        "completed": false,
+        "due_on": "2026-11-20",
+        "assignee": { "gid": "u1", "name": "Ada" },
+        "num_subtasks": 2,
+        "modified_at": "2026-11-24T10:00:00.000Z",
+        "memberships": [
+            { "project": { "gid": "p1" }, "section": { "gid": "s1" } },
+            { "project": { "gid": "p2" }, "section": { "gid": "s2" } }
+        ]
+    }))
+}
+
+#[test]
+fn migration_is_idempotent_and_versioned() {
+    let mut db = Db::open_in_memory().expect("db");
+    db.migrate().expect("second migration is a no-op");
+    let version: i64 = db
+        .connection()
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
+        .expect("version");
+    assert_eq!(version, 1);
+}
+
+#[test]
+fn multi_homed_task_keeps_one_membership_per_project() {
+    let mut db = Db::open_in_memory().expect("db");
+    db.upsert_task(&multi_homed()).expect("upsert");
+
+    let in_p1 = db.task_list("p1").expect("p1 tasks");
+    let in_p2 = db.task_list("p2").expect("p2 tasks");
+    assert_eq!(in_p1.len(), 1);
+    assert_eq!(in_p2.len(), 1);
+    assert_eq!(in_p1[0].section_gid.as_deref(), Some("s1"));
+    assert_eq!(in_p2[0].section_gid.as_deref(), Some("s2"));
+
+    db.delete_membership("t1", "p1").expect("remove from p1");
+    assert!(db.task_list("p1").expect("p1 tasks").is_empty());
+    assert_eq!(db.task_list("p2").expect("p2 tasks").len(), 1);
+    assert!(
+        db.task_item("t1").expect("task").is_some(),
+        "task row survives"
+    );
+}
+
+#[test]
+fn section_order_is_synthesised_from_the_api_list_order() {
+    let mut db = Db::open_in_memory().expect("db");
+    db.replace_sections(
+        "p1",
+        &[
+            Section {
+                gid: "s2".into(),
+                name: Some("Later".into()),
+            },
+            Section {
+                gid: "s1".into(),
+                name: Some("Earlier".into()),
+            },
+        ],
+    )
+    .expect("sections");
+
+    let tasks = vec![
+        task(
+            json!({ "gid": "a", "name": "A", "memberships": [{"project": {"gid": "p1"}, "section": {"gid": "s2"}}] }),
+        ),
+        task(
+            json!({ "gid": "b", "name": "B", "memberships": [{"project": {"gid": "p1"}, "section": {"gid": "s1"}}] }),
+        ),
+    ];
+    db.replace_container_tasks("p1", &tasks).expect("tasks");
+
+    let order: Vec<String> = db
+        .task_list("p1")
+        .expect("list")
+        .into_iter()
+        .map(|task| task.gid)
+        .collect();
+    // The API listed "Later" first, so it holds position 0 and its task leads.
+    assert_eq!(order, vec!["a".to_string(), "b".to_string()]);
+}
+
+#[test]
+fn overdue_uses_local_date_for_due_on_and_instant_for_due_at() {
+    let now = Utc.with_ymd_and_hms(2026, 11, 25, 12, 0, 0).unwrap();
+    let today = NaiveDate::from_ymd_opt(2026, 11, 25).unwrap();
+
+    assert!(is_overdue_at(false, Some("2026-11-24"), None, now, today));
+    assert!(!is_overdue_at(false, Some("2026-11-25"), None, now, today));
+    assert!(!is_overdue_at(true, Some("2026-11-24"), None, now, today));
+    assert!(is_overdue_at(
+        false,
+        None,
+        Some("2026-11-25T11:00:00.000Z"),
+        now,
+        today
+    ));
+    assert!(!is_overdue_at(
+        false,
+        None,
+        Some("2026-11-25T13:00:00.000Z"),
+        now,
+        today
+    ));
+}
+
+#[test]
+fn html_notes_convert_to_markdown() {
+    let html = "<body><strong>Heads up</strong><ul><li>one</li><li>two</li></ul></body>";
+    let markdown = html_to_markdown(html);
+    assert!(markdown.contains("**Heads up**"), "got {markdown}");
+    assert!(markdown.contains("one"), "got {markdown}");
+    assert_eq!(notes_to_markdown(Some("plain"), Some(html)), markdown);
+    assert_eq!(notes_to_markdown(Some("plain"), None), "plain");
+}
+
+#[test]
+fn pending_rows_are_restored_from_the_authoritative_payload() {
+    let mut db = Db::open_in_memory().expect("db");
+    db.upsert_task(&multi_homed()).expect("upsert");
+    db.set_task_name("t1", "Optimistic rename").expect("rename");
+    db.set_task_completed("t1", true).expect("complete");
+    db.set_task_pending("t1", true).expect("pending");
+
+    let pending = db.pending_tasks().expect("pending rows");
+    assert_eq!(pending.len(), 1);
+    let (gid, raw) = &pending[0];
+    db.restore_from_raw_json(gid, raw.as_deref().expect("raw payload"))
+        .expect("restore");
+
+    let item = db.task_item("t1").expect("task").expect("row");
+    assert_eq!(item.name, "Shared task");
+    assert!(!item.completed);
+    assert!(!item.sync_pending);
+    assert!(db.pending_tasks().expect("pending").is_empty());
+}
+
+#[test]
+fn deleting_a_task_removes_memberships_and_stories() {
+    let mut db = Db::open_in_memory().expect("db");
+    db.upsert_task(&multi_homed()).expect("upsert");
+    let story: Story = serde_json::from_value(json!({
+        "gid": "st1", "text": "hello", "resource_subtype": "comment_added"
+    }))
+    .expect("story");
+    db.upsert_story(&story, "t1").expect("story");
+
+    db.delete_task("t1").expect("delete");
+    assert!(db.task_item("t1").expect("task").is_none());
+    assert!(db.task_list("p1").expect("p1").is_empty());
+    assert!(db.stories("t1").expect("stories").is_empty());
+}
+
+#[test]
+fn workspaces_users_and_projects_round_trip() {
+    let db = Db::open_in_memory().expect("db");
+    db.upsert_workspaces(&[Workspace {
+        gid: "w1".into(),
+        name: Some("Acme".into()),
+        is_organization: true,
+    }])
+    .expect("workspaces");
+    db.upsert_user(
+        "w1",
+        &User {
+            gid: "u1".into(),
+            name: Some("Ada".into()),
+            email: Some("ada@example.com".into()),
+        },
+    )
+    .expect("user");
+    db.upsert_projects(
+        "w1",
+        &[Project {
+            gid: "p1".into(),
+            name: Some("Roadmap".into()),
+            color: Some("dark-green".into()),
+            archived: false,
+        }],
+    )
+    .expect("projects");
+
+    assert_eq!(db.workspaces().expect("workspaces")[0].name, "Acme");
+    assert_eq!(db.users("w1").expect("users")[0].name, "Ada");
+    assert_eq!(db.projects("w1").expect("projects")[0].name, "Roadmap");
+}
+
+#[test]
+fn optimistic_queue_preserves_order_and_cascades_on_failure() {
+    let mut queue = OptimisticQueue::new();
+    let first = queue.enqueue(
+        "t1",
+        InverseOp::RestoreTask {
+            gid: "t1".into(),
+            name: "before".into(),
+            completed: false,
+            due_on: None,
+            due_at: None,
+            assignee_gid: None,
+            assignee_name: None,
+            notes_md: None,
+            modified_at: None,
+        },
+    );
+    let _second = queue.enqueue(
+        "t1",
+        InverseOp::RemoveTask {
+            gid: "temp:1".into(),
+        },
+    );
+    assert!(queue.is_busy("t1"));
+    assert_eq!(queue.len(), 2);
+
+    // Completing the first op leaves the second queued.
+    queue.complete(first).expect("first op");
+    assert_eq!(queue.len(), 1);
+
+    // A failure drops everything queued for the key, newest first.
+    let dropped = queue.drop_queue("t1");
+    assert_eq!(dropped.len(), 1);
+    assert!(!queue.is_busy("t1"));
+}
+
+#[test]
+fn echo_suppression_ignores_our_own_writes() {
+    let mut echo = EchoRegistry::new();
+    echo.record("t1", "2026-11-25T10:00:00.000Z", "p1");
+
+    assert!(echo.is_echo("t1", Some("2026-11-25T10:00:00.000Z")));
+    assert!(echo.is_echo("t1", Some("2026-11-25T09:00:00.000Z")));
+    assert!(!echo.is_echo("t1", Some("2026-11-25T11:00:00.000Z")));
+    assert!(!echo.is_echo("t2", Some("2026-11-25T10:00:00.000Z")));
+
+    echo.clear_container("p2");
+    assert!(echo.is_echo("t1", Some("2026-11-25T10:00:00.000Z")));
+    echo.clear_container("p1");
+    assert!(!echo.is_echo("t1", Some("2026-11-25T10:00:00.000Z")));
+}
+
+#[test]
+fn delta_classification_handles_every_action() {
+    let events: Vec<asana_api::Event> = serde_json::from_value(json!([
+        { "action": "changed", "resource": { "gid": "t1", "resource_type": "task" } },
+        { "action": "deleted", "resource": { "gid": "t2", "resource_type": "task" } },
+        { "action": "removed", "resource": { "gid": "t3", "resource_type": "task" }, "parent": { "gid": "p1" } },
+        { "action": "removed", "resource": { "gid": "t4", "resource_type": "task" }, "parent": { "gid": "p2" } },
+        { "action": "undeleted", "resource": { "gid": "t5", "resource_type": "task" } },
+        { "action": "added", "resource": { "gid": "s1", "resource_type": "section" } }
+    ]))
+    .expect("events");
+
+    let delta = classify(&events, "p1");
+    assert_eq!(delta.changed, vec!["t1".to_string()]);
+    assert_eq!(delta.deleted, vec!["t2".to_string()]);
+    assert_eq!(
+        delta.removed,
+        vec!["t3".to_string()],
+        "only the watched container"
+    );
+    assert_eq!(delta.undeleted, vec!["t5".to_string()]);
+    assert!(delta.section_changed);
+    assert!(needs_full_refresh(&delta));
+    assert_eq!(
+        delta.refetch_gids(),
+        vec!["t1".to_string(), "t5".to_string()]
+    );
+}
+
+#[test]
+fn sync_token_expiry_uses_the_configured_ttl() {
+    let now = 1_000_000;
+    let ttl = asana_core::sync::DEFAULT_TOKEN_TTL;
+    assert!(!token_is_stale(now - 60, now, ttl));
+    assert!(token_is_stale(now - ttl.as_secs() as i64 - 1, now, ttl));
+}

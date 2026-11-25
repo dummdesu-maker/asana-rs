@@ -1,0 +1,1233 @@
+//! SQLite cache: schema, migrations and queries (SPEC3 section 4.1).
+//!
+//! One connection, one owner thread. Callers pass in the typed API models and
+//! get back protocol payloads; nothing here knows about HTTP.
+
+use std::path::Path;
+
+use asana_api::{Project, Section, Story, Task, User, Workspace};
+use chrono::{NaiveDate, Utc};
+use rusqlite::{Connection, OptionalExtension, params};
+
+use crate::protocol::{
+    ProjectRef, ProjectSummary, SearchTaskEntry, SectionSummary, StoryItem, TaskDetail,
+    TaskListItem, UserSummary, WorkspaceSummary,
+};
+use crate::timeutil::is_overdue_at;
+
+/// Current schema version written into `PRAGMA user_version`.
+pub const SCHEMA_VERSION: i64 = 1;
+
+/// Failures of the local cache.
+#[derive(Debug, thiserror::Error)]
+pub enum DbError {
+    #[error("sqlite error: {0}")]
+    Sqlite(#[from] rusqlite::Error),
+    #[error("could not serialize a payload for the cache: {0}")]
+    Serialize(#[from] serde_json::Error),
+    #[error("unsupported schema version {found} (this build understands {expected})")]
+    UnsupportedSchema { found: i64, expected: i64 },
+}
+
+/// Handle to the cache database.
+pub struct Db {
+    conn: Connection,
+}
+
+impl Db {
+    /// Opens (and migrates) the cache at `path`.
+    pub fn open(path: &Path) -> Result<Self, DbError> {
+        let conn = Connection::open(path)?;
+        Self::init(conn)
+    }
+
+    /// In-memory database, used by tests.
+    pub fn open_in_memory() -> Result<Self, DbError> {
+        Self::init(Connection::open_in_memory()?)
+    }
+
+    fn init(conn: Connection) -> Result<Self, DbError> {
+        conn.execute_batch(
+            "PRAGMA journal_mode = WAL;
+             PRAGMA synchronous = NORMAL;
+             PRAGMA busy_timeout = 5000;
+             PRAGMA foreign_keys = ON;",
+        )?;
+        let mut db = Self { conn };
+        db.migrate()?;
+        Ok(db)
+    }
+
+    /// Applies the migrations up to [`SCHEMA_VERSION`].
+    pub fn migrate(&mut self) -> Result<(), DbError> {
+        let version: i64 = self
+            .conn
+            .query_row("PRAGMA user_version", [], |row| row.get(0))?;
+        if version > SCHEMA_VERSION {
+            return Err(DbError::UnsupportedSchema {
+                found: version,
+                expected: SCHEMA_VERSION,
+            });
+        }
+        if version < 1 {
+            self.conn.execute_batch(
+                "BEGIN;
+                 CREATE TABLE app_settings (
+                     key TEXT PRIMARY KEY,
+                     value TEXT NOT NULL
+                 );
+                 CREATE TABLE workspaces (
+                     gid TEXT PRIMARY KEY,
+                     name TEXT NOT NULL,
+                     is_organization INTEGER NOT NULL
+                 );
+                 CREATE TABLE users (
+                     gid TEXT PRIMARY KEY,
+                     name TEXT NOT NULL,
+                     email TEXT
+                 );
+                 CREATE TABLE workspace_users (
+                     workspace_gid TEXT NOT NULL,
+                     user_gid TEXT NOT NULL,
+                     PRIMARY KEY (workspace_gid, user_gid)
+                 );
+                 CREATE TABLE projects (
+                     gid TEXT PRIMARY KEY,
+                     workspace_gid TEXT NOT NULL,
+                     name TEXT NOT NULL,
+                     color TEXT,
+                     archived INTEGER NOT NULL DEFAULT 0
+                 );
+                 CREATE TABLE sections (
+                     gid TEXT PRIMARY KEY,
+                     container_gid TEXT NOT NULL,
+                     name TEXT NOT NULL,
+                     position INTEGER NOT NULL
+                 );
+                 CREATE TABLE tasks (
+                     gid TEXT PRIMARY KEY,
+                     parent_gid TEXT,
+                     name TEXT NOT NULL,
+                     completed INTEGER NOT NULL,
+                     due_on TEXT,
+                     due_at TEXT,
+                     assignee_gid TEXT,
+                     assignee_name TEXT,
+                     notes TEXT,
+                     html_notes TEXT,
+                     notes_md TEXT,
+                     num_subtasks INTEGER NOT NULL DEFAULT 0,
+                     modified_at TEXT,
+                     sync_pending INTEGER NOT NULL DEFAULT 0,
+                     raw_json TEXT
+                 );
+                 CREATE TABLE task_memberships (
+                     task_gid TEXT NOT NULL,
+                     container_gid TEXT NOT NULL,
+                     section_gid TEXT,
+                     position INTEGER NOT NULL DEFAULT 0,
+                     PRIMARY KEY (task_gid, container_gid)
+                 );
+                 CREATE TABLE stories (
+                     gid TEXT PRIMARY KEY,
+                     task_gid TEXT NOT NULL,
+                     created_by_name TEXT,
+                     text TEXT,
+                     html_text TEXT,
+                     text_md TEXT,
+                     resource_subtype TEXT,
+                     created_at TEXT
+                 );
+                 CREATE TABLE sync_tokens (
+                     resource_gid TEXT PRIMARY KEY,
+                     token TEXT NOT NULL,
+                     updated_at INTEGER NOT NULL
+                 );
+                 CREATE TABLE pending_mutations (
+                     id INTEGER PRIMARY KEY,
+                     task_gid TEXT NOT NULL,
+                     op_json TEXT NOT NULL,
+                     created_at INTEGER NOT NULL
+                 );
+                 CREATE INDEX idx_projects_workspace ON projects(workspace_gid, archived);
+                 CREATE INDEX idx_sections_container_pos ON sections(container_gid, position);
+                 CREATE INDEX idx_memberships_container_pos
+                     ON task_memberships(container_gid, section_gid, position);
+                 CREATE INDEX idx_tasks_parent ON tasks(parent_gid);
+                 CREATE INDEX idx_tasks_assignee_completed ON tasks(assignee_gid, completed);
+                 CREATE INDEX idx_stories_task_created ON stories(task_gid, created_at);
+                 PRAGMA user_version = 1;
+                 COMMIT;",
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Read-only access to the underlying connection (tests and diagnostics).
+    pub fn connection(&self) -> &Connection {
+        &self.conn
+    }
+
+    // --------------------------------------------------------------- settings
+
+    /// Reads an `app_settings` value.
+    pub fn setting(&self, key: &str) -> Result<Option<String>, DbError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT value FROM app_settings WHERE key = ?1",
+                params![key],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
+    /// Writes an `app_settings` value.
+    pub fn set_setting(&self, key: &str, value: &str) -> Result<(), DbError> {
+        self.conn.execute(
+            "INSERT INTO app_settings (key, value) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![key, value],
+        )?;
+        Ok(())
+    }
+
+    // ---------------------------------------------------------------- upserts
+
+    /// Upserts the workspaces visible to the token.
+    pub fn upsert_workspaces(&self, workspaces: &[Workspace]) -> Result<(), DbError> {
+        let mut statement = self.conn.prepare(
+            "INSERT INTO workspaces (gid, name, is_organization) VALUES (?1, ?2, ?3)
+             ON CONFLICT(gid) DO UPDATE SET
+                 name = excluded.name,
+                 is_organization = excluded.is_organization",
+        )?;
+        for workspace in workspaces {
+            statement.execute(params![
+                workspace.gid,
+                workspace.name.clone().unwrap_or_default(),
+                workspace.is_organization as i64
+            ])?;
+        }
+        Ok(())
+    }
+
+    /// Upserts a user and links it to the workspace it was fetched for.
+    pub fn upsert_user(&self, workspace_gid: &str, user: &User) -> Result<(), DbError> {
+        self.conn.execute(
+            "INSERT INTO users (gid, name, email) VALUES (?1, ?2, ?3)
+             ON CONFLICT(gid) DO UPDATE SET
+                 name = excluded.name,
+                 email = COALESCE(excluded.email, users.email)",
+            params![user.gid, user.name.clone().unwrap_or_default(), user.email],
+        )?;
+        self.conn.execute(
+            "INSERT OR IGNORE INTO workspace_users (workspace_gid, user_gid) VALUES (?1, ?2)",
+            params![workspace_gid, user.gid],
+        )?;
+        Ok(())
+    }
+
+    /// Upserts the projects of a workspace.
+    pub fn upsert_projects(
+        &self,
+        workspace_gid: &str,
+        projects: &[Project],
+    ) -> Result<(), DbError> {
+        let mut statement = self.conn.prepare(
+            "INSERT INTO projects (gid, workspace_gid, name, color, archived)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(gid) DO UPDATE SET
+                 name = excluded.name,
+                 color = excluded.color,
+                 archived = excluded.archived",
+        )?;
+        for project in projects {
+            statement.execute(params![
+                project.gid,
+                workspace_gid,
+                project.name.clone().unwrap_or_default(),
+                project.color,
+                project.archived as i64
+            ])?;
+        }
+        Ok(())
+    }
+
+    // --------------------------------------------------------------- reading
+
+    /// All cached workspaces.
+    pub fn workspaces(&self) -> Result<Vec<WorkspaceSummary>, DbError> {
+        let mut statement = self.conn.prepare(
+            "SELECT gid, name, is_organization FROM workspaces ORDER BY name COLLATE NOCASE",
+        )?;
+        let rows = statement
+            .query_map([], |row| {
+                Ok(WorkspaceSummary {
+                    gid: row.get(0)?,
+                    name: row.get(1)?,
+                    is_organization: row.get::<_, i64>(2)? != 0,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    /// Projects of a workspace.
+    pub fn projects(&self, workspace_gid: &str) -> Result<Vec<ProjectSummary>, DbError> {
+        let mut statement = self.conn.prepare(
+            "SELECT gid, name, color, archived FROM projects
+             WHERE workspace_gid = ?1 AND archived = 0
+             ORDER BY name COLLATE NOCASE",
+        )?;
+        let rows = statement
+            .query_map(params![workspace_gid], |row| {
+                Ok(ProjectSummary {
+                    gid: row.get(0)?,
+                    name: row.get(1)?,
+                    color: row.get(2)?,
+                    archived: row.get::<_, i64>(3)? != 0,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    /// Users linked to a workspace.
+    pub fn users(&self, workspace_gid: &str) -> Result<Vec<UserSummary>, DbError> {
+        let mut statement = self.conn.prepare(
+            "SELECT u.gid, u.name, u.email FROM users u
+             JOIN workspace_users wu ON wu.user_gid = u.gid
+             WHERE wu.workspace_gid = ?1
+             ORDER BY u.name COLLATE NOCASE",
+        )?;
+        let rows = statement
+            .query_map(params![workspace_gid], |row| {
+                Ok(UserSummary {
+                    gid: row.get(0)?,
+                    name: row.get(1)?,
+                    email: row.get(2)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    // -------------------------------------------------------------- sections
+
+    /// Replaces every section of a container, preserving API order as position.
+    pub fn replace_sections(
+        &mut self,
+        container_gid: &str,
+        sections: &[Section],
+    ) -> Result<(), DbError> {
+        let transaction = self.conn.transaction()?;
+        transaction.execute(
+            "DELETE FROM sections WHERE container_gid = ?1",
+            params![container_gid],
+        )?;
+        {
+            let mut statement = transaction.prepare(
+                "INSERT INTO sections (gid, container_gid, name, position) VALUES (?1, ?2, ?3, ?4)",
+            )?;
+            for (position, section) in sections.iter().enumerate() {
+                statement.execute(params![
+                    section.gid,
+                    container_gid,
+                    section.name.clone().unwrap_or_default(),
+                    position as i64
+                ])?;
+            }
+        }
+        transaction.commit()?;
+        Ok(())
+    }
+
+    /// Sections of a container, ordered.
+    pub fn sections(&self, container_gid: &str) -> Result<Vec<SectionSummary>, DbError> {
+        let mut statement = self.conn.prepare(
+            "SELECT gid, name, position FROM sections WHERE container_gid = ?1 ORDER BY position",
+        )?;
+        let rows = statement
+            .query_map(params![container_gid], |row| {
+                Ok(SectionSummary {
+                    gid: row.get(0)?,
+                    name: row.get(1)?,
+                    position: row.get(2)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    // ------------------------------------------------------------------ tasks
+
+    /// Writes the full task row, including the authoritative payload.
+    fn write_task_row(&self, task: &Task) -> Result<(), DbError> {
+        let notes_md =
+            crate::markdown::notes_to_markdown(task.notes.as_deref(), task.html_notes.as_deref());
+        let raw_json = serde_json::to_string(task)?;
+        self.conn.execute(
+            "INSERT INTO tasks (gid, parent_gid, name, completed, due_on, due_at, assignee_gid,
+                                assignee_name, notes, html_notes, notes_md, num_subtasks,
+                                modified_at, sync_pending, raw_json)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, 0, ?14)
+             ON CONFLICT(gid) DO UPDATE SET
+                 parent_gid = excluded.parent_gid,
+                 name = excluded.name,
+                 completed = excluded.completed,
+                 due_on = excluded.due_on,
+                 due_at = excluded.due_at,
+                 assignee_gid = excluded.assignee_gid,
+                 assignee_name = excluded.assignee_name,
+                 notes = excluded.notes,
+                 html_notes = excluded.html_notes,
+                 notes_md = excluded.notes_md,
+                 num_subtasks = excluded.num_subtasks,
+                 modified_at = excluded.modified_at,
+                 sync_pending = 0,
+                 raw_json = excluded.raw_json",
+            params![
+                task.gid,
+                task.parent.as_ref().map(|parent| parent.gid.clone()),
+                task.name.clone().unwrap_or_default(),
+                task.completed as i64,
+                task.due_on,
+                task.due_at,
+                task.assignee.as_ref().map(|user| user.gid.clone()),
+                task.assignee.as_ref().and_then(|user| user.name.clone()),
+                task.notes,
+                task.html_notes,
+                notes_md,
+                task.num_subtasks as i64,
+                task.modified_at,
+                raw_json
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Upserts a task and refreshes its project memberships.
+    pub fn upsert_task(&mut self, task: &Task) -> Result<(), DbError> {
+        let transaction = self.conn.transaction()?;
+        transaction.execute_batch("SAVEPOINT upsert_task")?;
+        let result = (|| -> Result<(), DbError> {
+            let notes_md = crate::markdown::notes_to_markdown(
+                task.notes.as_deref(),
+                task.html_notes.as_deref(),
+            );
+            let raw_json = serde_json::to_string(task)?;
+            transaction.execute(
+                "INSERT INTO tasks (gid, parent_gid, name, completed, due_on, due_at, assignee_gid,
+                                    assignee_name, notes, html_notes, notes_md, num_subtasks,
+                                    modified_at, sync_pending, raw_json)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, 0, ?14)
+                 ON CONFLICT(gid) DO UPDATE SET
+                     parent_gid = excluded.parent_gid,
+                     name = excluded.name,
+                     completed = excluded.completed,
+                     due_on = excluded.due_on,
+                     due_at = excluded.due_at,
+                     assignee_gid = excluded.assignee_gid,
+                     assignee_name = excluded.assignee_name,
+                     notes = excluded.notes,
+                     html_notes = excluded.html_notes,
+                     notes_md = excluded.notes_md,
+                     num_subtasks = excluded.num_subtasks,
+                     modified_at = excluded.modified_at,
+                     sync_pending = 0,
+                     raw_json = excluded.raw_json",
+                params![
+                    task.gid,
+                    task.parent.as_ref().map(|parent| parent.gid.clone()),
+                    task.name.clone().unwrap_or_default(),
+                    task.completed as i64,
+                    task.due_on,
+                    task.due_at,
+                    task.assignee.as_ref().map(|user| user.gid.clone()),
+                    task.assignee.as_ref().and_then(|user| user.name.clone()),
+                    task.notes,
+                    task.html_notes,
+                    notes_md,
+                    task.num_subtasks as i64,
+                    task.modified_at,
+                    raw_json
+                ],
+            )?;
+
+            let mut memberships: Vec<(String, Option<String>)> = task
+                .memberships
+                .iter()
+                .filter_map(|membership| {
+                    membership.project.as_ref().map(|project| {
+                        (
+                            project.gid.clone(),
+                            membership
+                                .section
+                                .as_ref()
+                                .map(|section| section.gid.clone()),
+                        )
+                    })
+                })
+                .collect();
+            if memberships.is_empty() {
+                memberships = task
+                    .projects
+                    .iter()
+                    .map(|project| (project.gid.clone(), None))
+                    .collect();
+            }
+
+            for (container_gid, section_gid) in memberships {
+                let position: i64 = transaction
+                    .query_row(
+                        "SELECT COALESCE(MAX(position), -1) + 1 FROM task_memberships
+                         WHERE container_gid = ?1",
+                        params![container_gid],
+                        |row| row.get(0),
+                    )
+                    .unwrap_or(0);
+                transaction.execute(
+                    "INSERT INTO task_memberships (task_gid, container_gid, section_gid, position)
+                     VALUES (?1, ?2, ?3, ?4)
+                     ON CONFLICT(task_gid, container_gid) DO UPDATE SET
+                         section_gid = excluded.section_gid",
+                    params![task.gid, container_gid, section_gid, position],
+                )?;
+            }
+            Ok(())
+        })();
+
+        match result {
+            Ok(()) => {
+                transaction.execute_batch("RELEASE upsert_task")?;
+                transaction.commit()?;
+                Ok(())
+            }
+            Err(err) => {
+                transaction.execute_batch("ROLLBACK TO upsert_task; RELEASE upsert_task")?;
+                transaction.commit()?;
+                Err(err)
+            }
+        }
+    }
+
+    /// Replaces the tasks of a container from a full paginated refresh.
+    pub fn replace_container_tasks(
+        &mut self,
+        container_gid: &str,
+        tasks: &[Task],
+    ) -> Result<(), DbError> {
+        let transaction = self.conn.transaction()?;
+        transaction.execute(
+            "DELETE FROM task_memberships WHERE container_gid = ?1",
+            params![container_gid],
+        )?;
+        {
+            let mut statement = transaction.prepare(
+                "INSERT INTO task_memberships (task_gid, container_gid, section_gid, position)
+                 VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(task_gid, container_gid) DO UPDATE SET
+                     section_gid = excluded.section_gid,
+                     position = excluded.position",
+            )?;
+            for (position, task) in tasks.iter().enumerate() {
+                let section_gid = task
+                    .memberships
+                    .iter()
+                    .find(|membership| {
+                        membership
+                            .project
+                            .as_ref()
+                            .map(|project| project.gid == container_gid)
+                            .unwrap_or(false)
+                    })
+                    .and_then(|membership| {
+                        membership
+                            .section
+                            .as_ref()
+                            .map(|section| section.gid.clone())
+                    });
+                statement.execute(params![
+                    task.gid,
+                    container_gid,
+                    section_gid,
+                    position as i64
+                ])?;
+            }
+        }
+        transaction.commit()?;
+
+        for task in tasks {
+            self.write_task_row(task)?;
+        }
+        Ok(())
+    }
+
+    /// Marks a cached task as having an in-flight optimistic mutation.
+    pub fn set_task_pending(&self, task_gid: &str, pending: bool) -> Result<(), DbError> {
+        self.conn.execute(
+            "UPDATE tasks SET sync_pending = ?2 WHERE gid = ?1",
+            params![task_gid, pending as i64],
+        )?;
+        Ok(())
+    }
+
+    /// Deletes a task and its dependent rows.
+    pub fn delete_task(&self, task_gid: &str) -> Result<(), DbError> {
+        self.conn.execute(
+            "DELETE FROM task_memberships WHERE task_gid = ?1",
+            params![task_gid],
+        )?;
+        self.conn
+            .execute("DELETE FROM stories WHERE task_gid = ?1", params![task_gid])?;
+        self.conn
+            .execute("DELETE FROM tasks WHERE gid = ?1", params![task_gid])?;
+        Ok(())
+    }
+
+    /// Removes a single membership row (task removed from one container).
+    pub fn delete_membership(&self, task_gid: &str, container_gid: &str) -> Result<(), DbError> {
+        self.conn.execute(
+            "DELETE FROM task_memberships WHERE task_gid = ?1 AND container_gid = ?2",
+            params![task_gid, container_gid],
+        )?;
+        Ok(())
+    }
+
+    /// Rows for the center pane, ordered by section then membership position.
+    pub fn task_list(&self, container_gid: &str) -> Result<Vec<TaskListItem>, DbError> {
+        let mut statement = self.conn.prepare(
+            "SELECT t.gid, t.name, t.completed, t.due_on, t.due_at, t.assignee_name,
+                    t.num_subtasks, m.section_gid, m.position, t.modified_at, t.sync_pending
+             FROM task_memberships m
+             JOIN tasks t ON t.gid = m.task_gid
+             WHERE m.container_gid = ?1
+             ORDER BY (SELECT s.position FROM sections s WHERE s.gid = m.section_gid),
+                      m.position,
+                      t.name COLLATE NOCASE",
+        )?;
+        let now = Utc::now();
+        let today = chrono::Local::now().date_naive();
+        let rows = statement
+            .query_map(params![container_gid], |row| {
+                let completed: i64 = row.get(2)?;
+                let due_on: Option<String> = row.get(3)?;
+                let due_at: Option<String> = row.get(4)?;
+                Ok(TaskListItem {
+                    gid: row.get(0)?,
+                    name: row.get(1)?,
+                    completed: completed != 0,
+                    overdue: is_overdue_at(
+                        completed != 0,
+                        due_on.as_deref(),
+                        due_at.as_deref(),
+                        now,
+                        today,
+                    ),
+                    due_on,
+                    due_at,
+                    assignee_name: row.get(5)?,
+                    num_subtasks: row.get(6)?,
+                    section_gid: row.get(7)?,
+                    position: row.get(8)?,
+                    modified_at: row.get(9)?,
+                    sync_pending: row.get::<_, i64>(10)? != 0,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    /// Subtasks of a task.
+    pub fn subtasks(&self, parent_gid: &str) -> Result<Vec<TaskListItem>, DbError> {
+        let mut statement = self.conn.prepare(
+            "SELECT gid, name, completed, due_on, due_at, assignee_name, num_subtasks, NULL,
+                    0, modified_at, sync_pending
+             FROM tasks WHERE parent_gid = ?1 ORDER BY name COLLATE NOCASE",
+        )?;
+        let now = Utc::now();
+        let today = chrono::Local::now().date_naive();
+        let rows = statement
+            .query_map(params![parent_gid], |row| {
+                let completed: i64 = row.get(2)?;
+                let due_on: Option<String> = row.get(3)?;
+                let due_at: Option<String> = row.get(4)?;
+                Ok(TaskListItem {
+                    gid: row.get(0)?,
+                    name: row.get(1)?,
+                    completed: completed != 0,
+                    overdue: is_overdue_at(
+                        completed != 0,
+                        due_on.as_deref(),
+                        due_at.as_deref(),
+                        now,
+                        today,
+                    ),
+                    due_on,
+                    due_at,
+                    assignee_name: row.get(5)?,
+                    num_subtasks: row.get(6)?,
+                    section_gid: None,
+                    position: 0,
+                    modified_at: row.get(9)?,
+                    sync_pending: row.get::<_, i64>(10)? != 0,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    /// The detail drawer payload, optionally resolved against a container.
+    pub fn task_detail(
+        &self,
+        task_gid: &str,
+        container_hint: Option<&str>,
+    ) -> Result<Option<TaskDetail>, DbError> {
+        let mut statement = self.conn.prepare(
+            "SELECT gid, name, completed, COALESCE(notes_md, ''), due_on, due_at, parent_gid,
+                    notes, html_notes, modified_at, sync_pending
+             FROM tasks WHERE gid = ?1",
+        )?;
+        let row = statement
+            .query_row(params![task_gid], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, i64>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, Option<String>>(4)?,
+                    row.get::<_, Option<String>>(5)?,
+                    row.get::<_, Option<String>>(6)?,
+                    row.get::<_, Option<String>>(7)?,
+                    row.get::<_, Option<String>>(8)?,
+                    row.get::<_, Option<String>>(9)?,
+                    row.get::<_, i64>(10)?,
+                ))
+            })
+            .optional()?;
+
+        let Some((
+            gid,
+            name,
+            completed,
+            notes_md,
+            due_on,
+            due_at,
+            parent_gid,
+            notes,
+            html_notes,
+            modified_at,
+            sync_pending,
+        )) = row
+        else {
+            return Ok(None);
+        };
+
+        let assignee = self
+            .conn
+            .query_row(
+                "SELECT u.gid, u.name, u.email FROM users u
+                 JOIN tasks t ON t.assignee_gid = u.gid WHERE t.gid = ?1",
+                params![task_gid],
+                |row| {
+                    Ok(UserSummary {
+                        gid: row.get(0)?,
+                        name: row.get(1)?,
+                        email: row.get(2)?,
+                    })
+                },
+            )
+            .optional()?;
+
+        let mut project_statement = self.conn.prepare(
+            "SELECT p.gid, p.name FROM projects p
+             JOIN task_memberships m ON m.container_gid = p.gid
+             WHERE m.task_gid = ?1 ORDER BY p.name COLLATE NOCASE",
+        )?;
+        let projects = project_statement
+            .query_map(params![task_gid], |row| {
+                Ok(ProjectRef {
+                    gid: row.get(0)?,
+                    name: row.get(1)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+
+        let section_gid = match container_hint {
+            Some(container) => self
+                .conn
+                .query_row(
+                    "SELECT section_gid FROM task_memberships
+                     WHERE task_gid = ?1 AND container_gid = ?2",
+                    params![task_gid, container],
+                    |row| row.get::<_, Option<String>>(0),
+                )
+                .optional()?
+                .flatten(),
+            None => None,
+        };
+
+        let markdown = if notes_md.is_empty() {
+            crate::markdown::notes_to_markdown(notes.as_deref(), html_notes.as_deref())
+        } else {
+            notes_md
+        };
+
+        Ok(Some(TaskDetail {
+            gid,
+            name,
+            completed: completed != 0,
+            notes_md: markdown,
+            overdue: is_overdue_at(
+                completed != 0,
+                due_on.as_deref(),
+                due_at.as_deref(),
+                Utc::now(),
+                chrono::Local::now().date_naive(),
+            ),
+            due_on,
+            due_at,
+            parent_gid,
+            assignee,
+            projects,
+            section_gid,
+            modified_at,
+            sync_pending: sync_pending != 0,
+        }))
+    }
+
+    /// Writes the notes of a task from the optimistic layer.
+    pub fn set_task_notes(
+        &self,
+        task_gid: &str,
+        notes: Option<&str>,
+        html_notes: Option<&str>,
+    ) -> Result<(), DbError> {
+        let notes_md = crate::markdown::notes_to_markdown(notes, html_notes);
+        self.conn.execute(
+            "UPDATE tasks SET notes = COALESCE(?2, notes), notes_md = ?3 WHERE gid = ?1",
+            params![task_gid, notes, notes_md],
+        )?;
+        Ok(())
+    }
+
+    /// Reads a single task list row.
+    pub fn task_item(&self, task_gid: &str) -> Result<Option<TaskListItem>, DbError> {
+        let mut statement = self.conn.prepare(
+            "SELECT gid, name, completed, due_on, due_at, assignee_name, num_subtasks,
+                    NULL, 0, modified_at, sync_pending
+             FROM tasks WHERE gid = ?1",
+        )?;
+        let now = Utc::now();
+        let today = chrono::Local::now().date_naive();
+        let row = statement
+            .query_row(params![task_gid], |row| {
+                let completed: i64 = row.get(2)?;
+                let due_on: Option<String> = row.get(3)?;
+                let due_at: Option<String> = row.get(4)?;
+                Ok(TaskListItem {
+                    gid: row.get(0)?,
+                    name: row.get(1)?,
+                    completed: completed != 0,
+                    overdue: is_overdue_at(
+                        completed != 0,
+                        due_on.as_deref(),
+                        due_at.as_deref(),
+                        now,
+                        today,
+                    ),
+                    due_on,
+                    due_at,
+                    assignee_name: row.get(5)?,
+                    num_subtasks: row.get(6)?,
+                    section_gid: None,
+                    position: 0,
+                    modified_at: row.get(9)?,
+                    sync_pending: row.get::<_, i64>(10)? != 0,
+                })
+            })
+            .optional()?;
+        Ok(row)
+    }
+
+    /// Cached search index entries for a workspace.
+    pub fn search_entries(&self, workspace_gid: &str) -> Result<Vec<SearchTaskEntry>, DbError> {
+        let mut statement = self.conn.prepare(
+            "SELECT t.gid, t.name, t.completed,
+                    (SELECT p.name FROM task_memberships m2
+                     JOIN projects p ON p.gid = m2.container_gid
+                     WHERE m2.task_gid = t.gid LIMIT 1)
+             FROM tasks t
+             WHERE EXISTS (
+                 SELECT 1 FROM task_memberships m
+                 JOIN projects p ON p.gid = m.container_gid
+                 WHERE m.task_gid = t.gid AND p.workspace_gid = ?1
+             )
+             ORDER BY t.modified_at DESC",
+        )?;
+        let rows = statement
+            .query_map(params![workspace_gid], |row| {
+                Ok(SearchTaskEntry {
+                    gid: row.get(0)?,
+                    name: row.get(1)?,
+                    project_name: row.get(3)?,
+                    completed: row.get::<_, i64>(2)? != 0,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    // ----------------------------------------------------------------- stories
+
+    /// Upserts a story.
+    pub fn upsert_story(&self, story: &Story, task_gid: &str) -> Result<(), DbError> {
+        let text_md =
+            crate::markdown::notes_to_markdown(story.text.as_deref(), story.html_text.as_deref());
+        self.conn.execute(
+            "INSERT INTO stories (gid, task_gid, created_by_name, text, html_text, text_md,
+                                  resource_subtype, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+             ON CONFLICT(gid) DO UPDATE SET
+                 text_md = excluded.text_md,
+                 html_text = excluded.html_text,
+                 text = excluded.text",
+            params![
+                story.gid,
+                task_gid,
+                story.created_by.as_ref().and_then(|user| user.name.clone()),
+                story.text,
+                story.html_text,
+                text_md,
+                story.resource_subtype,
+                story.created_at
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Stories of a task, oldest first.
+    pub fn stories(&self, task_gid: &str) -> Result<Vec<StoryItem>, DbError> {
+        let mut statement = self.conn.prepare(
+            "SELECT gid, created_by_name, COALESCE(text_md, ''), COALESCE(resource_subtype, ''),
+                    created_at
+             FROM stories WHERE task_gid = ?1 ORDER BY created_at",
+        )?;
+        let rows = statement
+            .query_map(params![task_gid], |row| {
+                Ok(StoryItem {
+                    gid: row.get(0)?,
+                    created_by_name: row.get(1)?,
+                    text_md: row.get(2)?,
+                    resource_subtype: row.get(3)?,
+                    created_at: row.get(4)?,
+                    sync_pending: false,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    // ------------------------------------------------------------ sync tokens
+
+    /// Reads the stored sync token and its age.
+    pub fn sync_token(&self, resource_gid: &str) -> Result<Option<(String, i64)>, DbError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT token, updated_at FROM sync_tokens WHERE resource_gid = ?1",
+                params![resource_gid],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?)
+    }
+
+    /// Stores a sync token with its timestamp.
+    pub fn set_sync_token(
+        &self,
+        resource_gid: &str,
+        token: &str,
+        updated_at: i64,
+    ) -> Result<(), DbError> {
+        self.conn.execute(
+            "INSERT INTO sync_tokens (resource_gid, token, updated_at) VALUES (?1, ?2, ?3)
+             ON CONFLICT(resource_gid) DO UPDATE SET
+                 token = excluded.token,
+                 updated_at = excluded.updated_at",
+            params![resource_gid, token, updated_at],
+        )?;
+        Ok(())
+    }
+
+    // ------------------------------------------------------- crash consistency
+
+    /// Tasks whose optimistic mutation never completed.
+    pub fn pending_tasks(&self) -> Result<Vec<(String, Option<String>)>, DbError> {
+        let mut statement = self
+            .conn
+            .prepare("SELECT gid, raw_json FROM tasks WHERE sync_pending = 1")?;
+        let rows = statement
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    /// Restores a task row from its last authoritative payload, clearing pending.
+    pub fn restore_from_raw_json(&self, task_gid: &str, raw_json: &str) -> Result<(), DbError> {
+        let task: Task = serde_json::from_str(raw_json)?;
+        let notes_md =
+            crate::markdown::notes_to_markdown(task.notes.as_deref(), task.html_notes.as_deref());
+        self.conn.execute(
+            "UPDATE tasks SET parent_gid = ?2, name = ?3, completed = ?4, due_on = ?5,
+                    due_at = ?6, assignee_gid = ?7, assignee_name = ?8, notes = ?9,
+                    html_notes = ?10, notes_md = ?11, num_subtasks = ?12, modified_at = ?13,
+                    sync_pending = 0
+             WHERE gid = ?1",
+            params![
+                task_gid,
+                task.parent.as_ref().map(|parent| parent.gid.clone()),
+                task.name.clone().unwrap_or_default(),
+                task.completed as i64,
+                task.due_on,
+                task.due_at,
+                task.assignee.as_ref().map(|user| user.gid.clone()),
+                task.assignee.as_ref().and_then(|user| user.name.clone()),
+                task.notes,
+                task.html_notes,
+                notes_md,
+                task.num_subtasks as i64,
+                task.modified_at
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Records a pending mutation for replay/audit.
+    pub fn record_pending_mutation(
+        &self,
+        task_gid: &str,
+        op_json: &str,
+        created_at: i64,
+    ) -> Result<i64, DbError> {
+        self.conn.execute(
+            "INSERT INTO pending_mutations (task_gid, op_json, created_at) VALUES (?1, ?2, ?3)",
+            params![task_gid, op_json, created_at],
+        )?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    /// Removes a recorded mutation once it settles.
+    pub fn clear_pending_mutation(&self, id: i64) -> Result<(), DbError> {
+        self.conn
+            .execute("DELETE FROM pending_mutations WHERE id = ?1", params![id])?;
+        Ok(())
+    }
+
+    // ------------------------------------------------- optimistic write paths
+
+    /// Sets a task's completion flag in the cache (optimistic).
+    pub fn set_task_completed(&self, task_gid: &str, completed: bool) -> Result<(), DbError> {
+        self.conn.execute(
+            "UPDATE tasks SET completed = ?2 WHERE gid = ?1",
+            params![task_gid, completed as i64],
+        )?;
+        Ok(())
+    }
+
+    /// Sets a task's title in the cache (optimistic).
+    pub fn set_task_name(&self, task_gid: &str, name: &str) -> Result<(), DbError> {
+        self.conn.execute(
+            "UPDATE tasks SET name = ?2 WHERE gid = ?1",
+            params![task_gid, name],
+        )?;
+        Ok(())
+    }
+
+    /// Sets a task's due fields in the cache (optimistic).
+    pub fn set_task_due(
+        &self,
+        task_gid: &str,
+        due_on: Option<&str>,
+        due_at: Option<&str>,
+    ) -> Result<(), DbError> {
+        self.conn.execute(
+            "UPDATE tasks SET due_on = ?2, due_at = ?3 WHERE gid = ?1",
+            params![task_gid, due_on, due_at],
+        )?;
+        Ok(())
+    }
+
+    /// Sets a task's assignee in the cache (optimistic).
+    pub fn set_task_assignee(
+        &self,
+        task_gid: &str,
+        assignee_gid: Option<&str>,
+        assignee_name: Option<&str>,
+    ) -> Result<(), DbError> {
+        self.conn.execute(
+            "UPDATE tasks SET assignee_gid = ?2, assignee_name = ?3 WHERE gid = ?1",
+            params![task_gid, assignee_gid, assignee_name],
+        )?;
+        Ok(())
+    }
+
+    /// Inserts a placeholder row for a task that is still being created.
+    pub fn insert_temp_task(
+        &mut self,
+        task_gid: &str,
+        container_gid: Option<&str>,
+        section_gid: Option<&str>,
+        name: &str,
+        due_on: Option<&str>,
+    ) -> Result<(), DbError> {
+        let transaction = self.conn.transaction()?;
+        transaction.execute(
+            "INSERT INTO tasks (gid, name, completed, due_on, sync_pending)
+             VALUES (?1, ?2, 0, ?3, 1)",
+            params![task_gid, name, due_on],
+        )?;
+        if let Some(container) = container_gid {
+            let position: i64 = transaction
+                .query_row(
+                    "SELECT COALESCE(MAX(position), -1) + 1 FROM task_memberships WHERE container_gid = ?1",
+                    params![container],
+                    |row| row.get(0),
+                )
+                .unwrap_or(0);
+            transaction.execute(
+                "INSERT INTO task_memberships (task_gid, container_gid, section_gid, position)
+                 VALUES (?1, ?2, ?3, ?4)",
+                params![task_gid, container, section_gid, position],
+            )?;
+        }
+        transaction.commit()?;
+        Ok(())
+    }
+
+    /// Inserts a placeholder comment while the create request is in flight.
+    pub fn insert_temp_story(
+        &self,
+        story_gid: &str,
+        task_gid: &str,
+        text_md: &str,
+        created_at: Option<&str>,
+    ) -> Result<(), DbError> {
+        self.conn.execute(
+            "INSERT INTO stories (gid, task_gid, text_md, text, resource_subtype, created_at)
+             VALUES (?1, ?2, ?3, ?3, 'comment_added', ?4)",
+            params![story_gid, task_gid, text_md, created_at],
+        )?;
+        Ok(())
+    }
+
+    /// Reads a task's membership in a container.
+    pub fn membership(
+        &self,
+        task_gid: &str,
+        container_gid: &str,
+    ) -> Result<Option<(Option<String>, i64)>, DbError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT section_gid, position FROM task_memberships
+                 WHERE task_gid = ?1 AND container_gid = ?2",
+                params![task_gid, container_gid],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?)
+    }
+
+    /// Moves a task's membership to another section (optimistic).
+    pub fn set_membership_section(
+        &self,
+        task_gid: &str,
+        container_gid: &str,
+        section_gid: Option<&str>,
+        position: i64,
+    ) -> Result<(), DbError> {
+        self.conn.execute(
+            "UPDATE task_memberships SET section_gid = ?3, position = ?4
+             WHERE task_gid = ?1 AND container_gid = ?2",
+            params![task_gid, container_gid, section_gid, position],
+        )?;
+        Ok(())
+    }
+
+    /// Applies an inverse operation from the optimistic layer.
+    pub fn apply_inverse(&mut self, op: &crate::optimistic::InverseOp) -> Result<(), DbError> {
+        use crate::optimistic::InverseOp;
+        match op {
+            InverseOp::RestoreTask {
+                gid,
+                name,
+                completed,
+                due_on,
+                due_at,
+                assignee_gid,
+                assignee_name,
+                notes_md,
+                modified_at,
+            } => {
+                self.conn.execute(
+                    "UPDATE tasks SET name = ?2, completed = ?3, due_on = ?4, due_at = ?5,
+                            assignee_gid = ?6, assignee_name = ?7,
+                            notes_md = COALESCE(?8, notes_md), modified_at = ?9, sync_pending = 0
+                     WHERE gid = ?1",
+                    params![
+                        gid,
+                        name,
+                        *completed as i64,
+                        due_on,
+                        due_at,
+                        assignee_gid,
+                        assignee_name,
+                        notes_md,
+                        modified_at
+                    ],
+                )?;
+            }
+            InverseOp::RestoreMembership {
+                task_gid,
+                container_gid,
+                section_gid,
+                position,
+            } => {
+                let updated = self.conn.execute(
+                    "UPDATE task_memberships SET section_gid = ?3, position = ?4
+                     WHERE task_gid = ?1 AND container_gid = ?2",
+                    params![task_gid, container_gid, section_gid, position],
+                )?;
+                if updated == 0 {
+                    self.conn.execute(
+                        "INSERT INTO task_memberships (task_gid, container_gid, section_gid, position)
+                         VALUES (?1, ?2, ?3, ?4)",
+                        params![task_gid, container_gid, section_gid, position],
+                    )?;
+                }
+            }
+            InverseOp::RemoveTask { gid } => self.delete_task(gid)?,
+            InverseOp::RemoveStory { gid } => self.delete_story(gid)?,
+        }
+        Ok(())
+    }
+
+    /// Deletes a single story row.
+    pub fn delete_story(&self, story_gid: &str) -> Result<(), DbError> {
+        self.conn
+            .execute("DELETE FROM stories WHERE gid = ?1", params![story_gid])?;
+        Ok(())
+    }
+
+    /// Flushes the write-ahead log on shutdown.
+    pub fn checkpoint(&self) -> Result<(), DbError> {
+        self.conn
+            .execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?;
+        Ok(())
+    }
+
+    /// Today's date in the user's local zone, exposed for tests.
+    pub fn today_local(&self) -> NaiveDate {
+        chrono::Local::now().date_naive()
+    }
+}
