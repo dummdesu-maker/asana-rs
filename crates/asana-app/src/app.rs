@@ -933,6 +933,110 @@ impl AppShell {
             .into_any_element()
     }
 
+    fn switch_view(&mut self, mode: ViewMode, cx: &mut Context<Self>) {
+        if self.view_mode == mode {
+            return;
+        }
+        self.view_mode = mode;
+        self.send(CoreCommand::SaveViewMode(mode));
+        cx.notify();
+    }
+
+    /// One Kanban column per section, with the section's cards.
+    fn render_board(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let mut columns: Vec<AnyElement> = Vec::new();
+        let tasks = self.tasks.clone();
+
+        for section in self.sections.clone() {
+            let cards: Vec<AnyElement> = tasks
+                .iter()
+                .filter(|task| task.section_gid.as_deref() == Some(section.gid.as_str()))
+                .cloned()
+                .map(|task| self.render_card(task, cx))
+                .collect();
+            columns.push(self.render_column(section.gid, section.name, cards, cx));
+        }
+
+        let unsectioned: Vec<AnyElement> = tasks
+            .iter()
+            .filter(|task| task.section_gid.is_none())
+            .cloned()
+            .map(|task| self.render_card(task, cx))
+            .collect();
+        if !unsectioned.is_empty() {
+            columns.push(self.render_column(
+                "unsectioned".to_string(),
+                "No section".to_string(),
+                unsectioned,
+                cx,
+            ));
+        }
+
+        if columns.is_empty() {
+            return div()
+                .size_full()
+                .items_center()
+                .justify_center()
+                .child(Label::new("No sections cached yet"))
+                .into_any_element();
+        }
+
+        h_flex()
+            .size_full()
+            .gap_3()
+            .p_4()
+            .items_start()
+            .overflow_scrollbar()
+            .children(columns)
+            .into_any_element()
+    }
+
+    fn render_column(
+        &mut self,
+        section_gid: String,
+        title: String,
+        cards: Vec<AnyElement>,
+        _cx: &mut Context<Self>,
+    ) -> AnyElement {
+        v_flex()
+            .id(ElementId::Name(format!("column-{section_gid}").into()))
+            .w(px(280.))
+            .flex_shrink_0()
+            .gap_2()
+            .p_2()
+            .child(Label::new(title))
+            .children(cards)
+            .into_any_element()
+    }
+
+    fn render_card(&mut self, task: TaskListItem, cx: &mut Context<Self>) -> AnyElement {
+        let gid = task.gid.clone();
+        let completed = task.completed;
+        let due = task.due_on.clone();
+        let assignee = task.assignee_name.clone();
+
+        v_flex()
+            .id(ElementId::Name(format!("card-{}", task.gid).into()))
+            .w_full()
+            .gap_1()
+            .p_2()
+            .child(Label::new(task.name.clone()))
+            .children(due.map(|due| Label::new(format!("Due {due}")).into_any_element()))
+            .children(assignee.map(|name| Label::new(name).into_any_element()))
+            .child(
+                Checkbox::new(ElementId::Name(format!("card-check-{}", task.gid).into()))
+                    .checked(completed)
+                    .on_change(cx.listener(move |this, checked, _, _| {
+                        this.send(CoreCommand::ToggleTaskComplete {
+                            task_gid: gid.clone(),
+                            completed: *checked,
+                        });
+                    })),
+            )
+            .on_click(cx.listener(move |this, _, _, cx| this.open_task(task.gid.clone(), cx)))
+            .into_any_element()
+    }
+
     fn render_list(&mut self, cx: &mut Context<Self>) -> AnyElement {
         if self.rows.is_empty() {
             return div()
@@ -1013,11 +1117,22 @@ impl AppShell {
                                 cx.notify();
                             })),
                     )
-                    .child(Button::new("open-palette").label("Search").on_click(
-                        cx.listener(|this, _, window, cx| this.open_palette(window, cx)),
+                    .child(
+                        Button::new("open-palette").label("Search").on_click(
+                            cx.listener(|this, _, window, cx| this.open_palette(window, cx)),
+                        ),
+                    )
+                    .child(Button::new("view-list").label("List").on_click(
+                        cx.listener(|this, _, _, cx| this.switch_view(ViewMode::List, cx)),
+                    ))
+                    .child(Button::new("view-board").label("Board").on_click(
+                        cx.listener(|this, _, _, cx| this.switch_view(ViewMode::Board, cx)),
                     )),
             )
-            .child(self.render_list(cx))
+            .child(match self.view_mode {
+                ViewMode::List => self.render_list(cx),
+                ViewMode::Board => self.render_board(cx),
+            })
             .into_any_element()
     }
 
