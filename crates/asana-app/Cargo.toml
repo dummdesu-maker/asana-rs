@@ -4,12 +4,16 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
-# NOTE: the gpui-kit dependency (pinned in the workspace manifest) is wired in
-# Milestone 3, when the GPUI shell is implemented. Keeping it out of the
-# Milestone 1 build keeps the API gate fast and independent of a GPU toolchain.
-
 [dependencies]
 asana-core.workspace = true
+async-channel = "2.5"
+chrono = { version = "0.4", features = ["clock"] }
+gpui-kit.workspace = true
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[dev-dependencies]
+gpui-kit = { workspace = true, features = ["component", "assets", "test-support"] }
 
 [[bin]]
 name = "asana-rs"

@@ -13,7 +13,7 @@ records the review that produced it.
 |-----------|-------|-------|
 | 1 | Workspace, CI, pinned OAS, `asana-api` client | **implemented** |
 | 2 | SQLite cache, keyring auth, optimistic sync engine | **implemented** |
-| 3 | GPUI shell, auth gate, sidebar, list view | not started |
+| 3 | GPUI shell, auth gate, sidebar, list view | **shell compiles** (virtualization, UI tests and bench pending) |
 | 4 | Task drawer, quick add, command palette | not started |
 | 5 | Kanban board, release polish | not started |
 
@@ -82,6 +82,13 @@ let handle = asana_core::spawn(config, Arc::new(KeyringTokenStore::new()))?;
 handle.commands.send(CoreCommand::Init)?;
 while let Ok(event) = handle.events.recv().await { /* apply to the UI */ }
 ```
+
+### Milestone 3 progress
+
+- `main.rs` boots the core thread, initializes GPUI Kit and opens the window.
+- `AppShell` pumps `CoreEvent`s on a GPUI task, filters stale selections by `view_id`, and renders three states: auth gate (PAT input + Connect), sidebar (workspace, My Tasks, projects) and a section-grouped task list with completion checkboxes.
+- `gpui-kit =0.11.0` compiles and links on this machine under the GNU toolchain; first build takes several minutes.
+- Still open for the M3 gate: `VirtualList` virtualization, `#[gpui_kit::test]` UI tests (stale `view_id` drop, auth transition) and the `--bench-startup` measurement.
 
 ## Commands
 

@@ -7,6 +7,7 @@ license.workspace = true
 [dependencies]
 asana-api.workspace = true
 async-channel = "2.5"
+directories = "6"
 chrono = { version = "0.4", features = ["clock", "serde"] }
 htmd = "0.6"
 keyring = { version = "3.6", default-features = false, features = [

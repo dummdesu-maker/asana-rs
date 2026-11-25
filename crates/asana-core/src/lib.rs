@@ -29,5 +29,12 @@ pub use protocol::{
 };
 pub use sync::{DeltaEvents, classify, needs_full_refresh, token_is_stale};
 
+/// Default location of the cache database in the OS app-data directory.
+pub fn default_db_path() -> std::path::PathBuf {
+    directories::ProjectDirs::from("dev", "asana-rs", "asana-rs")
+        .map(|dirs| dirs.data_dir().join("asana_cache.db"))
+        .unwrap_or_else(|| std::path::PathBuf::from("asana_cache.db"))
+}
+
 /// Version of the core crate, exported for diagnostics.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
