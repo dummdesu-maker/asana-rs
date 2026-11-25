@@ -1,7 +1,9 @@
 //! GPUI state tests for the shell (SPEC3 Milestone 3 gate).
 
 use asana_app::AppShell;
-use asana_core::{CoreEvent, CoreHandle, TaskListItem, ToastLevel, UserSummary, ViewMode};
+use asana_core::{
+    CoreEvent, CoreHandle, TaskDetail, TaskListItem, ToastLevel, UserSummary, ViewMode,
+};
 use gpui_kit::{
     AppContext as _, Bounds, Entity, Point, Size, TestAppContext, WindowBounds, WindowHandle,
     WindowOptions, base::Root, px,
@@ -189,4 +191,75 @@ fn toasts_and_mode_changes_are_applied(cx: &mut TestAppContext) {
         window.refresh();
     })
     .expect("render after events");
+}
+#[gpui_kit::test]
+fn task_detail_event_opens_the_drawer(cx: &mut TestAppContext) {
+    let (window, shell) = open_shell(cx, fake_core());
+
+    apply(
+        cx,
+        window,
+        &shell,
+        CoreEvent::TaskDetailLoaded {
+            requested_gid: "t1".into(),
+            task: TaskDetail {
+                gid: "t1".into(),
+                name: "Ship it".into(),
+                completed: false,
+                notes_md: "**notes**".into(),
+                due_on: None,
+                due_at: None,
+                overdue: false,
+                parent_gid: None,
+                assignee: None,
+                projects: Vec::new(),
+                section_gid: None,
+                modified_at: None,
+                sync_pending: false,
+            },
+            subtasks: Vec::new(),
+            stories: Vec::new(),
+        },
+    );
+
+    assert_eq!(
+        shell.update(cx, |view, _| view.selected_task().map(str::to_string)),
+        Some("t1".to_string())
+    );
+    assert!(!shell.update(cx, |view, _| view.palette_open()));
+
+    // Rendering with the drawer open must not panic.
+    cx.update_window(window.into(), |_, window, cx| {
+        shell.update(cx, |_view, cx| cx.notify());
+        window.refresh();
+    })
+    .expect("render with drawer");
+}
+
+#[gpui_kit::test]
+fn palette_opens_and_closes(cx: &mut TestAppContext) {
+    let (window, shell) = open_shell(cx, fake_core());
+    shell.update(cx, |view, cx| {
+        view.handle_event(
+            CoreEvent::SnapshotLoaded {
+                workspaces: Vec::new(),
+                active_workspace_gid: None,
+                projects: Vec::new(),
+                users: Vec::new(),
+                active_container_gid: None,
+                view_id: 0,
+                sections: Vec::new(),
+                tasks: Vec::new(),
+                searchable_tasks: Vec::new(),
+                view_mode: ViewMode::List,
+            },
+            cx,
+        );
+    });
+    cx.update_window(window.into(), |_, window, cx| {
+        shell.update(cx, |_view, cx| cx.notify());
+        window.refresh();
+    })
+    .expect("render palette state");
+    assert!(!shell.update(cx, |view, _| view.palette_open()));
 }

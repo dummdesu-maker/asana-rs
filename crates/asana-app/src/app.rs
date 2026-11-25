@@ -8,16 +8,18 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use asana_core::{
-    CoreCommand, CoreEvent, CoreHandle, ProjectSummary, SectionSummary, TaskListItem, ToastLevel,
-    ViewMode, WorkspaceSummary,
+    CoreCommand, CoreEvent, CoreHandle, ProjectSummary, SearchTaskEntry, SectionSummary, StoryItem,
+    TaskDetail, TaskListItem, ToastLevel, ViewMode, WorkspaceSummary,
 };
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     checkbox::Checkbox,
     h_flex,
-    input::{Input, InputState},
+    input::{Input, InputState, Textarea, TextareaState},
     label::Label,
+    scroll::ScrollableElement as _,
     sidebar::{Sidebar, SidebarFooter, SidebarGroup, SidebarHeader, SidebarMenu, SidebarMenuItem},
+    text::TextView,
     v_flex, v_virtual_list,
 };
 use gpui_kit::*;
@@ -50,6 +52,17 @@ pub struct AppShell {
     row_sizes: Rc<Vec<Size<Pixels>>>,
     bench_start: Option<Instant>,
     bench_reported: bool,
+    detail: Option<TaskDetail>,
+    subtasks: Vec<TaskListItem>,
+    stories: Vec<StoryItem>,
+    search_index: Vec<SearchTaskEntry>,
+    palette_open: bool,
+    palette_input: Option<Entity<InputState>>,
+    selected_task: Option<String>,
+    title_edit: Option<Entity<InputState>>,
+    notes_edit: Option<Entity<TextareaState>>,
+    subtask_input: Entity<InputState>,
+    comment_input: Entity<InputState>,
     _pump: Task<()>,
 }
 
@@ -58,6 +71,9 @@ impl AppShell {
     pub fn new(core: CoreHandle, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let pat_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("Paste your Asana PAT"));
+
+        let subtask_input = cx.new(|cx| InputState::new(window, cx).placeholder("Add a subtask"));
+        let comment_input = cx.new(|cx| InputState::new(window, cx).placeholder("Write a comment"));
 
         let events = core.events.clone();
         let pump = cx.spawn(async move |this, cx| {
@@ -94,6 +110,17 @@ impl AppShell {
             row_sizes: Rc::new(Vec::new()),
             bench_start: None,
             bench_reported: false,
+            detail: None,
+            subtasks: Vec::new(),
+            stories: Vec::new(),
+            search_index: Vec::new(),
+            palette_open: false,
+            palette_input: None,
+            selected_task: None,
+            title_edit: None,
+            notes_edit: None,
+            subtask_input,
+            comment_input,
             _pump: pump,
         }
     }
@@ -111,6 +138,16 @@ impl AppShell {
     /// Titles currently rendered in the center list.
     pub fn task_names(&self) -> Vec<String> {
         self.tasks.iter().map(|task| task.name.clone()).collect()
+    }
+
+    /// Task currently open in the detail drawer.
+    pub fn selected_task(&self) -> Option<&str> {
+        self.selected_task.as_deref()
+    }
+
+    /// Whether the command palette is open.
+    pub fn palette_open(&self) -> bool {
+        self.palette_open
     }
 
     /// Current selection generation.
@@ -157,7 +194,7 @@ impl AppShell {
                 view_id,
                 sections,
                 tasks,
-                searchable_tasks: _,
+                searchable_tasks,
                 view_mode,
             } => {
                 self.workspaces = workspaces;
@@ -168,6 +205,7 @@ impl AppShell {
                 self.sections = sections;
                 self.tasks = tasks;
                 self.view_mode = view_mode;
+                self.search_index = searchable_tasks;
                 self.rebuild_rows();
             }
             CoreEvent::WorkspaceDataUpdated {
@@ -195,7 +233,12 @@ impl AppShell {
                 }
                 self.rebuild_rows();
             }
-            CoreEvent::TaskUpdated { task, detail: _ } => {
+            CoreEvent::TaskUpdated { task, detail } => {
+                if let Some(detail) = detail
+                    && self.selected_task.as_deref() == Some(detail.gid.as_str())
+                {
+                    self.detail = Some(detail);
+                }
                 self.replace_task(task);
             }
             CoreEvent::TaskCreated { task, .. } => {
@@ -214,7 +257,30 @@ impl AppShell {
                 self.tasks.retain(|task| task.gid != task_gid);
                 self.rebuild_rows();
             }
-            CoreEvent::TaskDetailLoaded { .. } | CoreEvent::StoryAdded { .. } => {}
+            CoreEvent::TaskDetailLoaded {
+                requested_gid,
+                task,
+                subtasks,
+                stories,
+            } => {
+                if self.selected_task.as_deref() == Some(requested_gid.as_str())
+                    || self.selected_task.is_none()
+                {
+                    self.selected_task = Some(requested_gid);
+                    self.title_edit = None;
+                    self.notes_edit = None;
+                    self.detail = Some(task);
+                    self.subtasks = subtasks;
+                    self.stories = stories;
+                }
+            }
+            CoreEvent::StoryAdded {
+                task_gid, story, ..
+            } => {
+                if self.selected_task.as_deref() == Some(task_gid.as_str()) {
+                    self.stories.push(story);
+                }
+            }
             CoreEvent::SyncStateChanged { syncing, .. } => {
                 self.syncing = syncing;
             }
@@ -308,6 +374,362 @@ impl AppShell {
             .find(|project| &project.gid == container)
             .map(|project| project.name.clone())
             .unwrap_or_else(|| "My Tasks".to_string())
+    }
+
+    // ---------------------------------------------------------------- drawer
+
+    fn open_task(&mut self, task_gid: String, cx: &mut Context<Self>) {
+        self.selected_task = Some(task_gid.clone());
+        self.title_edit = None;
+        self.notes_edit = None;
+        self.detail = None;
+        self.subtasks.clear();
+        self.stories.clear();
+        self.send(CoreCommand::SelectTask {
+            requested_gid: task_gid.clone(),
+            task_gid,
+        });
+        cx.notify();
+    }
+
+    fn close_drawer(&mut self, cx: &mut Context<Self>) {
+        self.selected_task = None;
+        self.detail = None;
+        self.title_edit = None;
+        self.notes_edit = None;
+        cx.notify();
+    }
+
+    fn begin_title_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(detail) = self.detail.clone() else {
+            return;
+        };
+        let input = cx.new(|cx| {
+            let mut state = InputState::new(window, cx);
+            state.set_value(detail.name.clone(), window, cx);
+            state
+        });
+        self.title_edit = Some(input);
+        cx.notify();
+    }
+
+    fn save_title(&mut self, cx: &mut Context<Self>) {
+        let (Some(input), Some(task_gid)) = (self.title_edit.clone(), self.selected_task.clone())
+        else {
+            return;
+        };
+        let name = input.read(cx).value().to_string();
+        if name.trim().is_empty() {
+            return;
+        }
+        self.send(CoreCommand::UpdateTask {
+            task_gid,
+            name: Some(name),
+            notes: None,
+            due: None,
+            assignee_gid: None,
+        });
+        self.title_edit = None;
+        cx.notify();
+    }
+
+    fn begin_notes_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(detail) = self.detail.clone() else {
+            return;
+        };
+        let input = cx.new(|cx| {
+            let mut state = TextareaState::new(window, cx).rows(8);
+            state.set_value(detail.notes_md.clone(), window, cx);
+            state
+        });
+        self.notes_edit = Some(input);
+        cx.notify();
+    }
+
+    fn save_notes(&mut self, cx: &mut Context<Self>) {
+        let (Some(input), Some(task_gid)) = (self.notes_edit.clone(), self.selected_task.clone())
+        else {
+            return;
+        };
+        let notes = input.read(cx).value().to_string();
+        self.send(CoreCommand::UpdateTask {
+            task_gid,
+            name: None,
+            notes: Some(notes),
+            due: None,
+            assignee_gid: None,
+        });
+        self.notes_edit = None;
+        cx.notify();
+    }
+
+    fn add_subtask(&mut self, cx: &mut Context<Self>) {
+        let Some(parent_gid) = self.selected_task.clone() else {
+            return;
+        };
+        let name = self.subtask_input.read(cx).value().to_string();
+        if name.trim().is_empty() {
+            return;
+        }
+        self.send(CoreCommand::CreateTask {
+            container_gid: self.active_container.clone(),
+            section_gid: None,
+            parent_gid: Some(parent_gid),
+            name: name.trim().to_string(),
+            notes: None,
+            due: None,
+            assignee_gid: None,
+        });
+        cx.notify();
+    }
+
+    fn send_comment(&mut self, cx: &mut Context<Self>) {
+        let Some(task_gid) = self.selected_task.clone() else {
+            return;
+        };
+        let text = self.comment_input.read(cx).value().to_string();
+        if text.trim().is_empty() {
+            return;
+        }
+        self.send(CoreCommand::AddComment {
+            task_gid,
+            text: text.trim().to_string(),
+        });
+        cx.notify();
+    }
+
+    // --------------------------------------------------------------- palette
+
+    fn open_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.palette_input.is_none() {
+            let input = cx.new(|cx| InputState::new(window, cx).placeholder("Search tasks..."));
+            self.palette_input = Some(input);
+        }
+        self.palette_open = true;
+        cx.notify();
+    }
+
+    fn close_palette(&mut self, cx: &mut Context<Self>) {
+        self.palette_open = false;
+        self.palette_input = None;
+        cx.notify();
+    }
+
+    fn palette_results(&self, cx: &App) -> Vec<SearchTaskEntry> {
+        let Some(input) = &self.palette_input else {
+            return Vec::new();
+        };
+        let query = input.read(cx).value().to_string();
+        let names: Vec<String> = self
+            .search_index
+            .iter()
+            .map(|entry| entry.name.clone())
+            .collect();
+        crate::search::rank(&query, &names)
+            .into_iter()
+            .take(8)
+            .filter_map(|index| self.search_index.get(index).cloned())
+            .collect()
+    }
+
+    fn render_palette(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let results = self.palette_results(cx);
+        let mut column = v_flex()
+            .size_full()
+            .p_4()
+            .gap_2()
+            .child(Label::new("Command palette"))
+            .child(
+                Button::new("close-palette")
+                    .label("Close")
+                    .on_click(cx.listener(|this, _, _, cx| this.close_palette(cx))),
+            );
+
+        if let Some(input) = self.palette_input.clone() {
+            column = column.child(Input::new(&input));
+        }
+
+        if results.is_empty() {
+            column = column.child(Label::new("No matching tasks"));
+        }
+
+        for entry in results {
+            let gid = entry.gid.clone();
+            column = column.child(
+                div()
+                    .id(ElementId::Name(format!("palette-{}", entry.gid).into()))
+                    .p_2()
+                    .child(Label::new(entry.name))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.close_palette(cx);
+                        this.open_task(gid.clone(), cx);
+                    })),
+            );
+        }
+
+        column.into_any_element()
+    }
+
+    // --------------------------------------------------------------- drawer
+
+    fn render_drawer(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let detail = self.detail.clone()?;
+        let task_gid = self
+            .selected_task
+            .clone()
+            .unwrap_or_else(|| detail.gid.clone());
+
+        let header = h_flex()
+            .gap_2()
+            .items_center()
+            .child(Label::new("Task"))
+            .child(
+                Button::new("close-drawer")
+                    .label("Close")
+                    .on_click(cx.listener(|this, _, _, cx| this.close_drawer(cx))),
+            );
+
+        let title_area =
+            match self.title_edit.clone() {
+                Some(input) => h_flex()
+                    .gap_2()
+                    .items_center()
+                    .child(div().flex_1().child(Input::new(&input)))
+                    .child(
+                        Button::new("save-title")
+                            .label("Save")
+                            .on_click(cx.listener(|this, _, _, cx| this.save_title(cx))),
+                    )
+                    .into_any_element(),
+                None => h_flex()
+                    .gap_2()
+                    .items_center()
+                    .child(Label::new(detail.name.clone()))
+                    .child(Button::new("edit-title").label("Edit").on_click(
+                        cx.listener(|this, _, window, cx| this.begin_title_edit(window, cx)),
+                    ))
+                    .into_any_element(),
+            };
+
+        let completion = Checkbox::new("drawer-complete")
+            .checked(detail.completed)
+            .label("Completed")
+            .on_change(cx.listener({
+                let task_gid = task_gid.clone();
+                move |this, checked, _, _| {
+                    this.send(CoreCommand::ToggleTaskComplete {
+                        task_gid: task_gid.clone(),
+                        completed: *checked,
+                    });
+                }
+            }));
+
+        let notes_area =
+            match self.notes_edit.clone() {
+                Some(input) => v_flex()
+                    .gap_1()
+                    .child(Textarea::new(&input))
+                    .child(
+                        Button::new("save-notes")
+                            .label("Save notes")
+                            .on_click(cx.listener(|this, _, _, cx| this.save_notes(cx))),
+                    )
+                    .into_any_element(),
+                None => v_flex()
+                    .gap_1()
+                    .child(TextView::markdown("notes", detail.notes_md.clone()))
+                    .child(Button::new("edit-notes").label("Edit notes").on_click(
+                        cx.listener(|this, _, window, cx| this.begin_notes_edit(window, cx)),
+                    ))
+                    .into_any_element(),
+            };
+
+        let subtask_rows: Vec<AnyElement> = self
+            .subtasks
+            .iter()
+            .map(|subtask| {
+                let gid = subtask.gid.clone();
+                let completed = subtask.completed;
+                h_flex()
+                    .id(ElementId::Name(format!("subtask-{}", subtask.gid).into()))
+                    .gap_2()
+                    .items_center()
+                    .child(
+                        Checkbox::new(ElementId::Name(
+                            format!("subtask-check-{}", subtask.gid).into(),
+                        ))
+                        .checked(completed)
+                        .on_change(cx.listener(
+                            move |this, checked, _, _| {
+                                this.send(CoreCommand::ToggleTaskComplete {
+                                    task_gid: gid.clone(),
+                                    completed: *checked,
+                                });
+                            },
+                        )),
+                    )
+                    .child(Label::new(subtask.name.clone()))
+                    .into_any_element()
+            })
+            .collect();
+
+        let comment_rows: Vec<AnyElement> = self
+            .stories
+            .iter()
+            .map(|story| {
+                let author = story.created_by_name.clone().unwrap_or_default();
+                v_flex()
+                    .id(ElementId::Name(format!("story-{}", story.gid).into()))
+                    .gap_1()
+                    .child(Label::new(author))
+                    .child(TextView::markdown(
+                        format!("story-text-{}", story.gid),
+                        story.text_md.clone(),
+                    ))
+                    .into_any_element()
+            })
+            .collect();
+
+        Some(
+            v_flex()
+                .w(px(380.))
+                .h_full()
+                .p_3()
+                .gap_2()
+                .overflow_y_scrollbar()
+                .child(header)
+                .child(title_area)
+                .child(completion)
+                .child(Label::new("Description"))
+                .child(notes_area)
+                .child(Label::new("Subtasks"))
+                .children(subtask_rows)
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .items_center()
+                        .child(div().flex_1().child(Input::new(&self.subtask_input)))
+                        .child(
+                            Button::new("add-subtask")
+                                .label("Add")
+                                .on_click(cx.listener(|this, _, _, cx| this.add_subtask(cx))),
+                        ),
+                )
+                .child(Label::new("Comments"))
+                .children(comment_rows)
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .items_center()
+                        .child(div().flex_1().child(Input::new(&self.comment_input)))
+                        .child(
+                            Button::new("send-comment")
+                                .label("Send")
+                                .on_click(cx.listener(|this, _, _, cx| this.send_comment(cx))),
+                        ),
+                )
+                .into_any_element(),
+        )
     }
 
     fn render_auth_gate(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -409,6 +831,10 @@ impl AppShell {
         h_flex()
             .id(ElementId::Name(format!("task-{}", task.gid).into()))
             .gap_2()
+            .on_click(cx.listener({
+                let gid = task.gid.clone();
+                move |this, _, _, cx| this.open_task(gid.clone(), cx)
+            }))
             .items_center()
             .child(
                 Checkbox::new(ElementId::Name(format!("check-{}", task.gid).into()))
@@ -513,7 +939,10 @@ impl AppShell {
                                 });
                                 cx.notify();
                             })),
-                    ),
+                    )
+                    .child(Button::new("open-palette").label("Search").on_click(
+                        cx.listener(|this, _, window, cx| this.open_palette(window, cx)),
+                    )),
             )
             .child(self.render_list(cx))
             .into_any_element()
@@ -539,14 +968,20 @@ impl Render for AppShell {
         }
 
         let sidebar = self.render_sidebar(cx);
-        let main = self.render_main(cx);
+        let body = if self.palette_open {
+            self.render_palette(cx)
+        } else {
+            self.render_main(cx)
+        };
+        let drawer = self.render_drawer(cx);
         let status = self.render_status();
 
         div()
             .size_full()
             .flex()
             .child(div().w(px(260.0)).h_full().child(sidebar))
-            .child(div().flex_1().h_full().child(main))
+            .child(div().flex_1().h_full().child(body))
+            .children(drawer)
             .child(status)
             .into_any_element()
     }

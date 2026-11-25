@@ -14,7 +14,7 @@ records the review that produced it.
 | 1 | Workspace, CI, pinned OAS, `asana-api` client | **implemented** |
 | 2 | SQLite cache, keyring auth, optimistic sync engine | **implemented** |
 | 3 | GPUI shell, auth gate, sidebar, virtualized list | **implemented** (bench measured in a bench profile; see notes) |
-| 4 | Task drawer, quick add, command palette | not started |
+| 4 | Task drawer, quick add, command palette | **drawer + palette** (date/assignee selectors and ⌘K binding pending) |
 | 5 | Kanban board, release polish | not started |
 
 ## Toolchain
@@ -120,6 +120,13 @@ Notes:
 - The bench needs a **visible** window; launching it hidden or minimised suppresses paint callbacks and the run never reports.
 - ~--release~ builds of the GPUI stack need ~fxc.exe~ (the HLSL compiler from the Windows SDK), which is missing here. The ~bench-ui~ profile keeps debug assertions on so the shader build step is skipped while still optimising. ~windows-latest~ CI has the SDK and can build ~--release~.
 - The debug build measures 626.7 ms / 79.7 MiB, i.e. the profile difference is small because GPU initialisation dominates.
+
+
+### Milestone 4 progress
+
+- **Detail drawer**: opens on a task click, shows the title with inline edit (Input prefilled via `InputState::set_value`), completion toggle, Markdown description via `TextView::markdown` with a Textarea edit mode, subtasks with per-row completion toggles plus quick add, and a comment feed with composer. All actions go through `CoreCommand`, so they are optimistic and roll back like every other mutation.
+- **Command palette**: `Search` opens it, fuzzy-ranks cached tasks via `crates/asana-app/src/search.rs` (subsequence scoring with prefix/word-start weighting, unit-tested) and selects a task on click.
+- Still open for the M4 gate: `DatePicker` for `due_on`, assignee and section `Select` controls, and the `Cmd/Ctrl+K` key binding (currently a toolbar button).
 
 ## Commands
 

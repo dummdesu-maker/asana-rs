@@ -3,5 +3,6 @@
 #![forbid(unsafe_code)]
 
 mod app;
+pub mod search;
 
 pub use app::AppShell;
