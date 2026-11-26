@@ -1214,12 +1214,16 @@ impl Db {
                 notes_md,
                 modified_at,
             } => {
+                // All three notes columns are assigned, never COALESCEd: the
+                // snapshot is the authoritative pre-mutation state, so a task
+                // that had no description must roll back to "no description"
+                // instead of keeping the text Asana rejected.
                 self.conn.execute(
                     "UPDATE tasks SET name = ?2, completed = ?3, due_on = ?4, due_at = ?5,
                             assignee_gid = ?6, assignee_name = ?7,
-                            notes = COALESCE(?8, notes),
-                            html_notes = COALESCE(?9, html_notes),
-                            notes_md = COALESCE(?10, notes_md), modified_at = ?11,
+                            notes = ?8,
+                            html_notes = ?9,
+                            notes_md = ?10, modified_at = ?11,
                             sync_pending = 0
                      WHERE gid = ?1",
                     params![

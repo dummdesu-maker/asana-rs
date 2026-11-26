@@ -394,6 +394,58 @@ fn rolling_back_a_notes_edit_restores_the_stored_text() {
     assert_eq!(detail.notes_md, "original body");
 }
 
+/// The snapshot of a task with no description holds NULL; a rejected edit must
+/// roll back to "no description" rather than keep the text Asana refused.
+#[test]
+fn rolling_back_an_empty_description_clears_the_rejected_text() {
+    let mut db = Db::open_in_memory().expect("db");
+    db.upsert_task(&task(json!({
+        "gid": "t1",
+        "name": "Ship it",
+        "memberships": [{ "project": { "gid": "p1" } }]
+    })))
+    .expect("upsert");
+    assert_eq!(
+        db.task_notes("t1").expect("notes").expect("row"),
+        (None, None)
+    );
+
+    db.set_task_notes("t1", Some("rejected body"), None)
+        .expect("optimistic write");
+    assert_eq!(
+        db.task_notes("t1").expect("notes").expect("row").0,
+        Some("rejected body".to_string())
+    );
+
+    db.apply_inverse(&InverseOp::RestoreTask {
+        gid: "t1".into(),
+        name: "Ship it".into(),
+        completed: false,
+        due_on: None,
+        due_at: None,
+        assignee_gid: None,
+        assignee_name: None,
+        notes: None,
+        html_notes: None,
+        notes_md: None,
+        modified_at: None,
+    })
+    .expect("rollback");
+
+    assert_eq!(
+        db.task_notes("t1").expect("notes").expect("row"),
+        (None, None),
+        "the rejected description must not survive the rollback"
+    );
+    assert_eq!(
+        db.task_detail("t1", None)
+            .expect("detail")
+            .expect("row")
+            .notes_md,
+        ""
+    );
+}
+
 #[test]
 fn poll_jitter_stays_within_ten_percent() {
     let base = asana_core::sync::DEFAULT_POLL_INTERVAL;

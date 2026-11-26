@@ -276,6 +276,15 @@ impl AppShell {
         self.show_inbox
     }
 
+    /// Comment texts currently rendered in the drawer (UI tests only).
+    #[doc(hidden)]
+    pub fn comment_feed(&self) -> Vec<String> {
+        self.stories
+            .iter()
+            .map(|story| story.text_md.clone())
+            .collect()
+    }
+
     /// Whether the command palette is open.
     pub fn palette_open(&self) -> bool {
         self.palette_open
@@ -419,10 +428,22 @@ impl AppShell {
                 self.merge_search_entry(Self::search_entry(&task));
                 self.replace_task(task);
             }
-            CoreEvent::TaskCreated { task, .. } => {
+            CoreEvent::TaskCreated {
+                container_gid,
+                task,
+                ..
+            } => {
                 self.merge_search_entry(Self::search_entry(&task));
-                self.tasks.push(task);
-                self.rebuild_rows();
+                // A create that joined no container (a subtask) has no row in the
+                // list; pushing it here is what ghosted subtasks into the pane.
+                let belongs = matches!(
+                    (&container_gid, &self.active_container),
+                    (Some(created), Some(active)) if created == active
+                );
+                if belongs {
+                    self.tasks.push(task);
+                    self.rebuild_rows();
+                }
             }
             CoreEvent::TempIdReplaced { temp_gid, gid } => {
                 for task in &mut self.tasks {
@@ -433,6 +454,11 @@ impl AppShell {
                 for subtask in &mut self.subtasks {
                     if subtask.gid == temp_gid {
                         subtask.gid = gid.clone();
+                    }
+                }
+                for story in &mut self.stories {
+                    if story.gid == temp_gid {
+                        story.gid = gid.clone();
                     }
                 }
                 if let Some(entry) = self
@@ -486,7 +512,7 @@ impl AppShell {
                 task_gid, story, ..
             } => {
                 if self.selected_task.as_deref() == Some(task_gid.as_str()) {
-                    self.stories.push(story);
+                    self.upsert_story(story);
                 }
             }
             CoreEvent::SyncStateChanged { syncing, .. } => {
@@ -502,13 +528,31 @@ impl AppShell {
         }
     }
 
+    /// Replaces a row that is already on screen.
+    ///
+    /// TaskUpdated fires for every settled write, including tasks the active
+    /// container does not list (a subtask, or a task homed in another project).
+    /// Appending those ghosted them into the pane until the next refresh, so a
+    /// gid the list has never shown is ignored here: TaskCreated is the only
+    /// event that inserts a row.
     fn replace_task(&mut self, task: TaskListItem) {
         if let Some(existing) = self.tasks.iter_mut().find(|item| item.gid == task.gid) {
             *existing = task;
-        } else if self.active_container.is_some() {
-            self.tasks.push(task);
+            self.rebuild_rows();
         }
-        self.rebuild_rows();
+    }
+
+    /// Adds or replaces one comment in the drawer feed.
+    ///
+    /// The same comment arrives twice, first optimistically under a temp gid and
+    /// then from the server. Re-keying the temp gid plus upserting by gid is what
+    /// keeps it from rendering twice.
+    fn upsert_story(&mut self, story: StoryItem) {
+        if let Some(existing) = self.stories.iter_mut().find(|item| item.gid == story.gid) {
+            *existing = story;
+        } else {
+            self.stories.push(story);
+        }
     }
 
     /// Palette entry for a list row (the index is kept incrementally, per

@@ -2,8 +2,8 @@
 
 use asana_app::AppShell;
 use asana_core::{
-    CoreEvent, CoreHandle, SectionSummary, TaskDetail, TaskListItem, ToastLevel, UserSummary,
-    ViewMode,
+    CoreEvent, CoreHandle, SectionSummary, StoryItem, TaskDetail, TaskListItem, ToastLevel,
+    UserSummary, ViewMode,
 };
 use gpui_kit::{
     AppContext as _, Bounds, Entity, Point, Size, TestAppContext, WindowBounds, WindowHandle,
@@ -496,4 +496,146 @@ fn failed_sign_in_always_leaves_the_connecting_state(cx: &mut TestAppContext) {
         },
     );
     assert!(!shell.update(cx, |view, _| view.is_connecting()));
+}
+
+fn listed(gid: &str, name: &str, section: &str) -> TaskListItem {
+    let mut item = task(gid, name);
+    item.section_gid = Some(section.to_string());
+    item
+}
+
+/// Every settled write re-emits TaskUpdated, including writes on tasks this pane
+/// never listed (a subtask, or a task homed elsewhere). Those must not appear as
+/// rows: only TaskCreated inserts one.
+#[gpui_kit::test]
+fn a_task_update_for_an_unlisted_task_does_not_add_a_row(cx: &mut TestAppContext) {
+    let (window, shell) = open_shell(cx, fake_core());
+    apply(
+        cx,
+        window,
+        &shell,
+        CoreEvent::ViewTasksLoaded {
+            view_id: 1,
+            container_gid: "p1".into(),
+            sections: vec![SectionSummary {
+                gid: "s1".into(),
+                name: "To do".into(),
+                position: 0,
+            }],
+            tasks: vec![listed("t1", "Real task", "s1")],
+            from_cache: false,
+        },
+    );
+
+    let mut subtask = task("sub1", "A subtask");
+    subtask.section_gid = None;
+    apply(
+        cx,
+        window,
+        &shell,
+        CoreEvent::TaskUpdated {
+            task: subtask,
+            detail: None,
+        },
+    );
+    assert_eq!(
+        shell.update(cx, |view, _| view.task_names()),
+        vec!["Real task".to_string()],
+        "a task the container does not list must not be appended"
+    );
+
+    // A created task that joined no container (a subtask) is not a row either.
+    apply(
+        cx,
+        window,
+        &shell,
+        CoreEvent::TaskCreated {
+            container_gid: None,
+            temp_gid: Some("temp:1".into()),
+            task: task("temp:1", "Another subtask"),
+        },
+    );
+    assert_eq!(
+        shell.update(cx, |view, _| view.task_names()),
+        vec!["Real task".to_string()],
+        "an unowned create must not be appended"
+    );
+
+    // A create that did join the container is a row.
+    apply(
+        cx,
+        window,
+        &shell,
+        CoreEvent::TaskCreated {
+            container_gid: Some("p1".into()),
+            temp_gid: Some("temp:2".into()),
+            task: listed("temp:2", "Brand new", "s1"),
+        },
+    );
+    assert_eq!(
+        shell.update(cx, |view, _| view.task_names()),
+        vec!["Real task".to_string(), "Brand new".to_string()]
+    );
+}
+
+/// The optimistic comment and its server twin are the same comment: re-keying the
+/// temp gid and upserting by gid must leave exactly one entry in the feed.
+#[gpui_kit::test]
+fn posting_a_comment_renders_it_once(cx: &mut TestAppContext) {
+    let (window, shell) = open_shell(cx, fake_core());
+    shell.update(cx, |view, _| view.request_task("t1".into()));
+
+    let story = |gid: &str, text: &str| StoryItem {
+        gid: gid.to_string(),
+        created_by_name: Some("Ada".into()),
+        text_md: text.to_string(),
+        resource_subtype: "comment_added".into(),
+        created_at: None,
+        sync_pending: false,
+    };
+
+    for event in [
+        CoreEvent::TaskDetailLoaded {
+            requested_gid: "t1".into(),
+            task: TaskDetail {
+                gid: "t1".into(),
+                name: "Ship it".into(),
+                completed: false,
+                notes_md: String::new(),
+                due_on: None,
+                due_at: None,
+                overdue: false,
+                parent_gid: None,
+                assignee: None,
+                projects: Vec::new(),
+                section_gid: None,
+                modified_at: None,
+                sync_pending: false,
+            },
+            subtasks: Vec::new(),
+            stories: Vec::new(),
+        },
+        CoreEvent::StoryAdded {
+            task_gid: "t1".into(),
+            temp_gid: Some("temp:1".into()),
+            story: story("temp:1", "hello"),
+        },
+        CoreEvent::TempIdReplaced {
+            temp_gid: "temp:1".into(),
+            gid: "st1".into(),
+        },
+        CoreEvent::StoryAdded {
+            task_gid: "t1".into(),
+            temp_gid: None,
+            story: story("st1", "hello"),
+        },
+    ] {
+        apply(cx, window, &shell, event);
+    }
+
+    assert_eq!(
+        shell.update(cx, |view, _| view.comment_feed()),
+        vec!["hello".to_string()],
+        "the posted comment must render once"
+    );
 }

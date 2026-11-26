@@ -940,7 +940,15 @@ impl Engine {
         due: Option<DueUpdate>,
         assignee_gid: Option<String>,
     ) {
-        let container_gid = container_gid.or_else(|| self.container_gid());
+        // A subtask is filed under its parent, not into the container list. Giving
+        // it a membership here (or a project on the wire) both ghosts it into the
+        // current list and can make Asana file it as a top-level task.
+        let subtask = parent_gid.is_some();
+        let container_gid = if subtask {
+            None
+        } else {
+            container_gid.or_else(|| self.container_gid())
+        };
         let temp_gid = format!("temp:{}", uuid::Uuid::new_v4());
         let due_on = match &due {
             Some(DueUpdate::Date(value)) => Some(value.clone()),
@@ -987,7 +995,7 @@ impl Engine {
                 .filter(|gid| project_gid.as_deref() == Some(gid.as_str()))
                 .into_iter()
                 .collect(),
-            section: section_gid,
+            section: if subtask { None } else { section_gid },
             parent: parent_gid,
             notes,
             due: due.as_ref().map(due_field),

@@ -355,13 +355,13 @@ impl AsanaClient {
                 Value::Array(task.projects.iter().cloned().map(Value::String).collect()),
             );
         }
-        if let Some(section) = &task.section {
+        // A section only exists inside a project, and memberships is not part of
+        // Asana's create schema at all: with no project to home it, the field is
+        // dropped rather than sent with an empty project gid.
+        if let (Some(section), Some(project)) = (&task.section, task.projects.first()) {
             data.insert(
                 "memberships".to_string(),
-                serde_json::json!([{
-                    "project": task.projects.first().cloned().unwrap_or_default(),
-                    "section": section,
-                }]),
+                serde_json::json!([{ "project": project, "section": section }]),
             );
         }
         if let Some(notes) = &task.notes {

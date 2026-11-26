@@ -574,3 +574,135 @@ async fn refocusing_does_not_poll_before_the_interval() {
     engine.handle(CoreCommand::SetWindowFocused(true)).await;
     assert_eq!(before, event_calls(&server).await);
 }
+
+/// Posting a comment: the feed must end with the server copy alone, not the
+/// optimistic copy plus its twin.
+#[tokio::test]
+async fn posting_a_comment_leaves_one_copy_in_the_feed() {
+    let server = MockServer::start().await;
+    mount_bootstrap(&server).await;
+    mount_initial_sync_token(&server, "tok1").await;
+
+    Mock::given(method("GET"))
+        .and(path("/tasks/t1"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": {
+                "gid": "t1", "name": "Ship it", "completed": false,
+                "memberships": [{ "project": { "gid": "p1" }, "section": { "gid": "s1" } }]
+            }
+        })))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/tasks/t1/subtasks"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "data": [] })))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/tasks/t1/stories"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "data": [] })))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/tasks/t1/stories"))
+        .respond_with(ResponseTemplate::new(201).set_body_json(json!({
+            "data": {
+                "gid": "st1",
+                "text": "hello",
+                "resource_subtype": "comment_added",
+                "created_at": "2026-11-25T10:00:00.000Z",
+                "created_by": { "gid": "u1", "name": "Ada Lovelace" }
+            }
+        })))
+        .mount(&server)
+        .await;
+
+    let (mut engine, rx) = engine(&server);
+    bootstrap_into_project(&mut engine, &rx).await;
+    engine
+        .handle(CoreCommand::SelectTask {
+            requested_gid: "t1".into(),
+            task_gid: "t1".into(),
+        })
+        .await;
+    collect(&rx);
+
+    engine
+        .handle(CoreCommand::AddComment {
+            task_gid: "t1".into(),
+            text: "hello".into(),
+        })
+        .await;
+
+    let feed = engine.db().stories("t1").expect("stories");
+    assert_eq!(feed.len(), 1, "one comment, one row: {feed:?}");
+    assert_eq!(feed[0].gid, "st1");
+    assert_eq!(feed[0].text_md, "hello");
+}
+
+/// A subtask is filed under its parent, not into the project list: the create
+/// request must not carry a project and the optimistic row must not join the
+/// container the user is looking at.
+#[tokio::test]
+async fn creating_a_subtask_keeps_it_out_of_the_project_list() {
+    let server = MockServer::start().await;
+    mount_bootstrap(&server).await;
+    mount_initial_sync_token(&server, "tok1").await;
+
+    Mock::given(method("POST"))
+        .and(path("/tasks/t1/subtasks"))
+        .respond_with(ResponseTemplate::new(201).set_body_json(json!({
+            "data": { "gid": "new1", "name": "A subtask", "completed": false, "parent": { "gid": "t1" } }
+        })))
+        .mount(&server)
+        .await;
+
+    let (mut engine, rx) = engine(&server);
+    bootstrap_into_project(&mut engine, &rx).await;
+
+    engine
+        .handle(CoreCommand::CreateTask {
+            container_gid: Some("p1".into()),
+            section_gid: None,
+            parent_gid: Some("t1".into()),
+            name: "A subtask".into(),
+            notes: None,
+            due: None,
+            assignee_gid: None,
+        })
+        .await;
+
+    let listed: Vec<String> = engine
+        .db()
+        .task_list("p1")
+        .expect("project list")
+        .into_iter()
+        .map(|item| item.name)
+        .collect();
+    assert_eq!(
+        listed,
+        vec!["Ship it".to_string()],
+        "a subtask must not join the project list"
+    );
+
+    let created = collect(&rx).into_iter().find_map(|event| match event {
+        CoreEvent::TaskCreated { container_gid, .. } => Some(container_gid),
+        _ => None,
+    });
+    assert_eq!(
+        created,
+        Some(None),
+        "an optimistic subtask is not owned by the listed container"
+    );
+
+    let requests = server.received_requests().await.expect("requests");
+    let post = requests
+        .iter()
+        .find(|request| request.url.path() == "/tasks/t1/subtasks")
+        .expect("subtask create was sent");
+    let body: serde_json::Value = serde_json::from_slice(&post.body).expect("json body");
+    assert!(
+        body["data"].get("projects").is_none(),
+        "a subtask create must not carry projects: {body}"
+    );
+}
