@@ -958,7 +958,7 @@ fn a_press_on_a_task_does_not_close_the_drawer(cx: &mut TestAppContext) {
     );
 
     // The row claims the press before it bubbles to the body pane.
-    shell.update(cx, |view, _| view.note_task_press());
+    shell.update(cx, |view, _| view.claim_press());
     shell.update(cx, |view, cx| view.press_outside(cx));
     assert_eq!(
         shell.update(cx, |view, _| view.selected_task().map(str::to_string)),
@@ -973,4 +973,47 @@ fn a_press_on_a_task_does_not_close_the_drawer(cx: &mut TestAppContext) {
         None,
         "a press outside the drawer still closes it"
     );
+}
+
+/// The header toggle is one control that flips both ways.
+#[gpui_kit::test]
+fn the_view_toggle_flips_between_list_and_board(cx: &mut TestAppContext) {
+    let (window, shell) = open_shell(cx, fake_core());
+    assert_eq!(shell.update(cx, |view, _| view.view_mode()), ViewMode::List);
+
+    shell.update(cx, |view, cx| view.toggle_view(cx));
+    assert_eq!(
+        shell.update(cx, |view, _| view.view_mode()),
+        ViewMode::Board,
+        "one press switches to the board"
+    );
+
+    shell.update(cx, |view, cx| view.toggle_view(cx));
+    assert_eq!(
+        shell.update(cx, |view, _| view.view_mode()),
+        ViewMode::List,
+        "the same control switches back"
+    );
+
+    // Both modes must paint with a drawer open.
+    shell.update(cx, |view, cx| {
+        view.request_task("t1".into());
+        view.toggle_view(cx);
+    });
+    apply(
+        cx,
+        window,
+        &shell,
+        CoreEvent::TaskDetailLoaded {
+            requested_gid: "t1".into(),
+            task: detail("t1", "Ship it"),
+            subtasks: Vec::new(),
+            stories: Vec::new(),
+        },
+    );
+    cx.update_window(window.into(), |_, window, cx| {
+        shell.update(cx, |_view, cx| cx.notify());
+        window.refresh();
+    })
+    .expect("render the board with a drawer");
 }

@@ -26,12 +26,12 @@ polish/docs.
 |---|---|---|
 | Format | `cargo fmt --check` | clean |
 | Lints | `cargo clippy --workspace --all-targets -- -D warnings` | clean |
-| Tests | `cargo test --workspace` | 76 passed, 0 failed |
+| Tests | `cargo test --workspace` | 77 passed, 0 failed |
 | Build | `cargo build -p asana-app` | clean |
 | CLI | `asana-rs --print-db-path` | resolves the cache path |
 | Docs | no citation of a deleted spec, no broken code span | clean |
 
-Suite split: 23 transport, 17 cache/optimistic/sync, 14 engine, 18 shell, 4
+Suite split: 23 transport, 17 cache/optimistic/sync, 14 engine, 19 shell, 4
 ranking.
 
 ---
@@ -203,6 +203,12 @@ and the pane consumes the claim before deciding to close. Test:
 `a_press_on_a_task_does_not_close_the_drawer`. (Simulated mouse events do not
 reach this test harness — a click on the sidebar has no effect either — so the
 claim is exercised through the same function the pane calls.)
+
+The same rule was missing for the header: pressing Refresh, Search or the view
+toggle dismissed the drawer before the click landed, so the control appeared dead.
+The header now claims the press too. While there, the List and Board buttons
+became one toggle whose icon and tooltip name the mode it switches to. Tests:
+`the_view_toggle_flips_between_list_and_board`, plus the existing press test.
 
 ### Fourth pass — the Inbox
 

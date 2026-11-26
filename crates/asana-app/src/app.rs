@@ -812,9 +812,10 @@ impl AppShell {
         cx.notify();
     }
 
-    /// Records a press that started on a task row (UI tests only).
+    /// Records a press that started on drawer chrome — a row, a card or a header
+    /// control (UI tests only).
     #[doc(hidden)]
-    pub fn note_task_press(&mut self) {
+    pub fn claim_press(&mut self) {
         self.claim_drawer_press();
     }
 
@@ -2146,6 +2147,21 @@ impl AppShell {
         .into_any_element()
     }
 
+    /// Flips between list and board, which is what the single header button does.
+    fn toggle_view_mode(&mut self, cx: &mut Context<Self>) {
+        let next = match self.view_mode {
+            ViewMode::List => ViewMode::Board,
+            ViewMode::Board => ViewMode::List,
+        };
+        self.switch_view(next, cx);
+    }
+
+    /// Flips the view mode (UI tests drive this).
+    #[doc(hidden)]
+    pub fn toggle_view(&mut self, cx: &mut Context<Self>) {
+        self.toggle_view_mode(cx);
+    }
+
     fn switch_view(&mut self, mode: ViewMode, cx: &mut Context<Self>) {
         if self.view_mode == mode {
             return;
@@ -2728,6 +2744,13 @@ impl AppShell {
             .items_center()
             .border_b_1()
             .border_color(border)
+            // The header is chrome, not empty space: pressing Refresh, Search or
+            // the view toggle must reach the button instead of dismissing the
+            // drawer out from under the click.
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, _| this.claim_drawer_press()),
+            )
             .child(
                 Label::new(self.container_title())
                     .text_lg()
@@ -2764,20 +2787,19 @@ impl AppShell {
             )
             .child(div().w(px(1.)).h(px(20.)).bg(border))
             .child(
-                Button::new("view-list")
-                    .icon(IconName::List)
+                // One control: the icon is the mode it switches to, the tooltip
+                // names it, and the click flips the mode.
+                Button::new("view-toggle")
+                    .icon(match self.view_mode {
+                        ViewMode::List => IconName::Kanban,
+                        ViewMode::Board => IconName::List,
+                    })
                     .compact()
-                    .toggled(self.view_mode == ViewMode::List)
-                    .tooltip("List")
-                    .on_click(cx.listener(|this, _, _, cx| this.switch_view(ViewMode::List, cx))),
-            )
-            .child(
-                Button::new("view-board")
-                    .icon(IconName::Kanban)
-                    .compact()
-                    .toggled(self.view_mode == ViewMode::Board)
-                    .tooltip("Board")
-                    .on_click(cx.listener(|this, _, _, cx| this.switch_view(ViewMode::Board, cx))),
+                    .tooltip(match self.view_mode {
+                        ViewMode::List => "Switch to board",
+                        ViewMode::Board => "Switch to list",
+                    })
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_view_mode(cx))),
             );
 
         let body = match self.view_mode {

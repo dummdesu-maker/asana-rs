@@ -436,8 +436,9 @@ list with an active highlight and a sync dot. A workspace switcher is
 **[DEFERRED]**, and My Tasks is **[DEFERRED]** (the core command remains).
 
 **Header.** Container title, Refresh (spinner while syncing, clicks ignored),
-Search, and a List/Board toggle. There is no "+ Add Task" and no `N` quick-add
-(**[DEFERRED]**).
+Search, and one view toggle: its icon and tooltip name the mode it switches to
+(Kanban for list, List for board) and a click flips the mode. There is no
+"+ Add Task" and no `N` quick-add (**[DEFERRED]**).
 
 **List view.** `v_virtual_list` with 46 px rows: a 16 px horizontal inset, a
 checkbox, a title capped at 460 px and truncated, a calendar chip that turns red
@@ -459,9 +460,9 @@ Textarea editor; subtasks with per-row completion and inline creation; a comment
 feed and composer. Selecting a task mounts the pane immediately and shows a
 skeleton in place of the details until the payload arrives, so switching from one
 task to another swaps content instead of closing and reopening the drawer. A press
-that starts on a row or a card claims itself, so the outside-press close does not
-fire on the way to the click that switches tasks; only a press on genuinely empty
-chrome dismisses the pane. Both composers empty themselves on submit, so a second press
+that starts on a row, a card or a header control claims itself, so the
+outside-press close does not fire on the way to that control's click; only a press
+on genuinely empty chrome dismisses the pane. Both composers empty themselves on submit, so a second press
 cannot post the same text again. It closes on Esc, the
 close button, and a mouse-down anywhere outside it; clicks inside the drawer,
 including its Select popups, leave it open.
@@ -518,8 +519,8 @@ and view mode.
 ## 6. Acceptance gates
 
 These are the checks that must pass before a milestone is called done. They
-describe the current, runnable suite (76 tests: 23 transport, 17
-cache/optimistic/sync, 14 engine, 18 shell, 4 ranking), not an aspiration.
+describe the current, runnable suite (77 tests: 23 transport, 17
+cache/optimistic/sync, 14 engine, 19 shell, 4 ranking), not an aspiration.
 
 **Milestone 1 - transport.**
 
@@ -550,7 +551,7 @@ cache/optimistic/sync, 14 engine, 18 shell, 4 ranking), not an aspiration.
   stale container payload drop, drawer open and close rules, both Inbox sides
   (server rows and the System log), marking one and all read, palette open and
   Enter, an unlisted task never becoming a row, a posted comment rendering once,
-  and switching tasks without unmounting the drawer.
+  switching tasks without unmounting the drawer, and the single view toggle.
 - The application builds with `cargo build -p asana-app`.
 - The benchmark procedure in 1.1 reports within the budgets on the reference
   machine.
