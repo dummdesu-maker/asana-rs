@@ -2407,7 +2407,7 @@ impl AppShell {
     }
 
     /// The dropdown panel, drawn above everything at the click position.
-    fn render_field_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn render_field_menu(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let menu = self.field_menu.as_ref()?;
         let definition = self
             .custom_fields
@@ -2461,40 +2461,46 @@ impl AppShell {
                     .into_any_element(),
             );
         }
+        // Deferred draws above every pane; absolute children of the root flex
+        // would take part in its layout instead of overlaying.
+        let _ = window;
         Some(
-            div()
-                .absolute()
-                .left(menu.anchor.x)
-                .top(menu.anchor.y)
-                .w(px(190.))
-                .max_h(px(260.))
-                .overflow_y_scrollbar()
-                .p_1()
-                .rounded_md()
-                .border_1()
-                .border_color(cx.theme().border)
-                .bg(cx.theme().popover)
-                .children(items)
-                .into_any_element(),
+            deferred(
+                anchored().position(menu.anchor).child(
+                    v_flex()
+                        .w(px(190.))
+                        .max_h(px(260.))
+                        .overflow_y_scrollbar()
+                        .p_1()
+                        .rounded_md()
+                        .border_1()
+                        .border_color(cx.theme().border)
+                        .bg(cx.theme().popover)
+                        .children(items),
+                ),
+            )
+            .into_any_element(),
         )
     }
 
     /// A full-window backdrop that closes the dropdown on the next click.
-    fn render_field_backdrop(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn render_field_backdrop(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         self.field_menu.as_ref()?;
+        let size = window.viewport_size();
         Some(
-            div()
-                .id(ElementId::Name("field-menu-backdrop".into()))
-                .absolute()
-                .top_0()
-                .left_0()
-                .w_full()
-                .h_full()
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.field_menu = None;
-                    cx.notify();
-                }))
-                .into_any_element(),
+            deferred(
+                anchored().position(Point::default()).child(
+                    div()
+                        .id(ElementId::Name("field-menu-backdrop".into()))
+                        .w(size.width)
+                        .h(size.height)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.field_menu = None;
+                            cx.notify();
+                        })),
+                ),
+            )
+            .into_any_element(),
         )
     }
 
@@ -3402,8 +3408,8 @@ impl Render for AppShell {
             )
             .children(drawer);
 
-        let field_backdrop = self.render_field_backdrop(cx);
-        let field_menu = self.render_field_menu(cx);
+        let field_backdrop = self.render_field_backdrop(window, cx);
+        let field_menu = self.render_field_menu(window, cx);
 
         let mut root = v_flex()
             .size_full()

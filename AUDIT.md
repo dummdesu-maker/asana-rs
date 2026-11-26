@@ -187,6 +187,15 @@ The container kind is stored with its gid; a My Tasks section move is refused
 before mutating; event drops warn and the channel is roomier; the suite gains
 echo, expired-token, Retry-After, palette-Enter and view-mode coverage.
 
+### Fourteenth pass — the dropdown really floats
+
+With definitions confirmed (workspace 2, project merged 4), clicking a chip
+opened the menu but the app grew an empty band at the bottom: the backdrop and
+panel were absolute children of the root flex, so they were laid out in flow
+rather than overlaid. Both now render through `deferred(anchored().position(..))`,
+which draws above every pane; the panel no longer contributes height and the
+layout stays put. This is also the layer gpui-component's own menus use.
+
 ### Thirteenth pass — project-local field definitions
 
 The user's log showed the workspace custom-field call succeeding, yet no chip was

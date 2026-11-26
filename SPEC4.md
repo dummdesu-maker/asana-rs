@@ -487,7 +487,9 @@ helper as the list, so a due *time* shows its date) and clicking it opens the
 calendar directly, with no intermediate Set button and no second trigger. Custom
 fields render under the section row, up to six: a chip whose field has options is
 clickable and opens a dropdown anchored at the click (the same dropdown serves
-the list and the board), choosing an option sends `SetCustomField` with one
+the list and the board; it is drawn in a `deferred` overlay, because absolute
+children of the root flex take part in its layout instead of floating over it),
+choosing an option sends `SetCustomField` with one
 option, which updates the cache optimistically and `PUT`s the field gid or an
 array for a multi-select; text, number and date fields are read-only chips. A
 cached field without a gid still matches its definition by name. Definitions come
