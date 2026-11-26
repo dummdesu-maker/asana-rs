@@ -14,8 +14,8 @@ records the review that produced it.
 | 1 | Workspace, CI, pinned OAS, `asana-api` client | **implemented** |
 | 2 | SQLite cache, keyring auth, optimistic sync engine | **implemented** |
 | 3 | GPUI shell, auth gate, sidebar, virtualized list | **implemented** (bench measured in a bench profile; see notes) |
-| 4 | Task drawer, quick add, command palette | **implemented** |
-| 5 | Kanban board, release polish | **implemented** (drag-and-drop replaced by the section picker) |
+| 4 | Task drawer, inline subtask add, command palette | **implemented** (no standalone quick-add; the palette is a custom list) |
+| 5 | Kanban board, release polish | **implemented** except the release gate (no release CI job) |
 
 ## Toolchain
 
@@ -42,10 +42,9 @@ crates/
 
 ### Deliberate Milestone 1 deviations
 
-- **`asana-app` does not depend on `gpui-kit` yet.** The pin lives in
-  `[workspace.dependencies]` and is wired into the crate in Milestone 3. Pulling
-  a GPU stack into Milestone 1's gate would make the API checks slow and
-  environment-dependent without validating anything the milestone promises.
+- **The API crate stays free of GPUI.** `gpui-kit` is pinned in
+  `[workspace.dependencies]` and only `asana-app` depends on it, so transport and
+  cache tests run without a GPU stack.
 - **Tags and project favorites are out of scope** (SPEC3 section 7). The
   corresponding `opt_fields` and columns were removed rather than left to rot.
 - **Models are hand-written for the MVP endpoints.** `crates/asana-api/src/models.rs`
@@ -61,10 +60,10 @@ crates/
 | Module | Responsibility |
 |--------|----------------|
 | `protocol.rs` | `CoreCommand` / `CoreEvent`, payload structs, `ViewId`, `DueUpdate` |
-| `db.rs` | schema v1 with `user_version` migrations, WAL pragmas, multi-homed `task_memberships`, synthesized section order, `raw_json` authority |
+| `db.rs` | schema v2 via `user_version` migrations, WAL pragmas, multi-homed `task_memberships`, synthesized section order, the pending-row partial index, `raw_json` authority |
 | `auth.rs` | `TokenStore` trait, `KeyringTokenStore` (OS keychain), `MemoryTokenStore` (tests), redacted `SecretString` |
-| `optimistic.rs` | per-task FIFO queue, `InverseOp` rollback, cascade-on-failure, echo-suppression registry |
-| `sync.rs` | event classification, `has_more` drain policy, 24 h sync-token expiry, full-refresh threshold |
+| `optimistic.rs` | `InverseOp` rollback, per-task bookkeeping queue, cascade-on-failure, echo-suppression registry |
+| `sync.rs` | event and story classification, `has_more` drain policy, 23.5 h sync-token expiry, poll jitter, full-refresh threshold |
 | `engine.rs` | command handling, optimistic mutations, delta polling, crash recovery, `spawn()` thread + Tokio runtime |
 
 Behaviour worth knowing:
@@ -73,9 +72,10 @@ Behaviour worth knowing:
 - Every optimistic mutation records an inverse operation and persists `sync_pending` before any network call. On startup, `Init` restores pending rows from the last authoritative payload, so a crash mid-mutation cannot leave a lie on screen.
 - A failed mutation rolls back, drops the rest of that task's queue and toasts; `401` additionally clears the PAT and re-opens the auth gate.
 - Delta sync drains `has_more` up to ten pages per tick, applies `deleted` / `removed` / `undeleted` tombstones, refetches up to 20 tasks individually and falls back to a full container refresh beyond that.
-- My Tasks (user task lists) are not event-capable, so that view re-fetches every tick instead of calling `/events`.
+- My Tasks (user task lists) are not event-capable, so the core re-fetches every tick instead of calling `/events`. The shell no longer offers that view; the core support stays for SPEC3.
+- Commands are handled one at a time on the core thread, so a slow write delays the next poll or command. Per-task concurrency (SPEC3 section 4.4) is not implemented; see `AUDIT.md`.
 
-Testing: 46 tests total (16 transport, 13 cache/optimistic/sync, 6 engine, 7 shell, 4 palette ranking) run without a keychain or network.
+Testing: 55 tests total (16 transport, 15 cache/optimistic/sync, 9 engine, 11 shell, 4 palette ranking) run without a keychain or network.
 
 ```rust
 let handle = asana_core::spawn(config, Arc::new(KeyringTokenStore::new()))?;
@@ -93,7 +93,7 @@ while let Ok(event) = handle.events.recv().await { /* apply to the UI */ }
 
 ### Startup benchmark
 
-Run with the `bench-ui` profile (see below) against the 10k-task fixture:
+Run with the `bench-ui` profile (see below) against the 10k-task fixture. The figures below predate the current shell redesign and should be re-taken; the fixture holds 10k tasks in total while the active project shows 836 of them:
 
 ```text
 bench-startup: 589.3 ms to first painted task list, 65.1 MiB RSS, 836 tasks
@@ -113,12 +113,12 @@ Where the 589 ms goes (instrumented run):
 
 **The < 100 ms startup target in SPEC3 is not met on this machine, and the time is not ours.** About 546 ms is GPUI/Windows platform work (127 ms platform init, 419 ms window + DirectX 11 device creation); the application's own contributions are 9 ms tracing, 6 ms core thread, 10 ms GPUI Kit init, and 18 ms from window-open to the first painted list including the cache read of 836 tasks.
 
-Options for the performance pass: measure "window visible -> first task paint" instead (currently `18 ms), try the `gpui-fast` feature of `gpui-kit`, or relax the budget in SPEC3. Memory is within budget at **65.1 MiB** (limit 80 MB).
+Options for the performance pass: measure "window visible -> first task paint" instead (currently 18 ms), try the `gpui-fast` feature of `gpui-kit`, or relax the budget in SPEC3. Memory is within budget at **65.1 MiB** (limit 80 MB).
 
 Notes:
 
 - The bench needs a **visible** window; launching it hidden or minimised suppresses paint callbacks and the run never reports.
-- `--release` builds of the GPUI stack need `fxc.exe` (the HLSL compiler from the Windows SDK), which is missing here. The `bench-ui` profile keeps debug assertions on so the shader build step is skipped while still optimising. `windows-latest` CI has the SDK and can build `--release`.
+- `--release` builds of the GPUI stack need `fxc.exe` (the HLSL compiler from the Windows SDK), which is missing here. The `bench-ui` profile keeps debug assertions on so the shader build step is skipped while still optimising. `windows-latest` runners ship the SDK, so a release build belongs there; no such CI job exists yet.
 - The debug build measures 626.7 ms / 79.7 MiB, i.e. the profile difference is small because GPU initialisation dominates.
 
 
@@ -126,7 +126,7 @@ Notes:
 
 - **Detail drawer**: opens on a task click, shows the title with inline edit (Input prefilled via `InputState::set_value`), completion toggle, Markdown description via `TextView::markdown` with a Textarea edit mode, subtasks with per-row completion toggles plus quick add, and a comment feed with composer. All actions go through `CoreCommand`, so they are optimistic and roll back like every other mutation.
 - **Command palette**: `Search` opens it, fuzzy-ranks cached tasks via `crates/asana-app/src/search.rs` (subsequence scoring with prefix/word-start weighting, unit-tested) and selects a task on click.
-- `DatePicker` for `due_on`, the assignee and section `Select` controls and the `Cmd/Ctrl+K` binding landed. Still open from this milestone: a due-*time* (`due_at`) path, and the palette still uses a plain `Input` rather than `component::command`.
+- `DatePicker` for `due_on`, the assignee and section `Select` controls and the `Cmd/Ctrl+K` binding landed; the binding is registered on the shell root, so it needs a focused element to dispatch. Still open from this milestone: a due-*time* (`due_at`) path, and the palette still uses a plain `Input` rather than `component::command`.
 
 
 ### Validating the drawer by hand
@@ -146,7 +146,7 @@ Notes:
    $env:ASANA_PAT = '1/1234...'; .\target\debug\asana-rs.exe   # skips the keychain
    ```
 
-   Use `--db-path .\bench\scratch.db` to keep an experiment out of the real cache. The default cache is `%APPDATA%\asana-rs\asana-rs\data\asana_cache.db`; the PAT otherwise lives in Windows Credential Manager under service `asana-rs`, user `pat`.
+   Use `--db-path .\bench\scratch.db` to keep an experiment out of the real cache. The default cache is `%APPDATA%\asana-rs\asana-rs\data\asana_cache.db`, with fallbacks through local app data, the temp directory and finally the working directory when a parent cannot be created; the PAT otherwise lives in Windows Credential Manager under service `asana-rs`, user `pat`.
 4. Pick a project in the sidebar, then click a task row: the drawer opens on the right with the title, completion toggle, Markdown description, subtasks and comments.
 5. Exercise each control and confirm the effect in the Asana web UI:
    - `Edit` -> change the title -> `Save` (the list row updates immediately, then reconciles with the server).
@@ -154,7 +154,7 @@ Notes:
    - `Edit notes` -> change the description -> `Save notes`.
    - Type a subtask -> `Add` (the input keeps its text after submitting; clearing input state has no public API yet).
    - Type a comment -> `Send`.
-6. Check failure handling with the network off or a revoked token: mutations must revert and surface a toast in the status strip; a revoked PAT (`401`) returns to the auth gate.
+6. Check failure handling with the network off or a revoked token: mutations must revert and surface a toast in the status strip plus an Inbox entry; a revoked PAT (`401`) returns to the auth gate.
 7. Restart the app: the task list renders from the cache before the network sync completes, and the edits are still there.
 
 Logs: `$env:RUST_LOG = 'asana_core=debug,asana_app=debug'` traces commands, rollbacks and sync decisions to stderr.
@@ -200,6 +200,29 @@ A rejected PAT logs `asana request failed error=Asana rejected the personal acce
 
 Asana routes task updates on `PUT /tasks/{task_gid}`; there is **no** `PATCH` route and Asana answers `404 No matching route for request` if you try. Every other write the client makes is a `POST` (`/tasks`, `/tasks/{gid}/subtasks`, `/tasks/{gid}/stories`, `/tasks/{gid}/addProject`, `/sections/{sid}/addTask`). Verified against the vendored OAS; `updating_a_task_uses_put_and_only_sends_changed_fields` pins the method in a test.
 
+## Open items (against SPEC3)
+
+[SPEC-AUDIT.md](SPEC-AUDIT.md) carries the full conformance table. The gaps that
+matter most:
+
+- **Startup budget:** 589 ms measured against the < 100 ms target. The time is
+  platform-bound (see above); the metric itself should be re-defined or the GPU
+  stack swapped before the target can be met.
+- **Release gate:** no release CI job, and no git remote is configured here, so
+  the workflow has never run. SPEC3's Milestone 5 gate is therefore unsatisfied.
+- **Shell gaps:** no workspace switcher, no "+ Add Task", no `N` quick-add, no
+  collapsible section headers, a fixed-width drawer instead of `Resizable`, no
+  `due_at` time path, a custom palette instead of `component::command`, and
+  `SyncStateChanged.progress` is never populated.
+- **Engine gaps:** commands are handled one at a time, so a slow write delays the
+  next poll or command; rows restored from `raw_json` are not re-fetched;
+  `project` event types are ignored; story events refresh only the open task.
+- **Dependencies:** `asana-app` does not use `nucleo-matcher` (the palette ranks
+  with a local scorer), and `sysinfo` is a regular dependency because the RSS
+  bench lives in `src`.
+- **Codegen:** `asana-api` models are hand-written rather than generated from
+  the trimmed OAS.
+
 ## Commands
 
 ```text
@@ -207,6 +230,8 @@ cargo fmt --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 cargo test -p asana-api          # wiremock transport tests
+cargo test -p asana-app          # GPUI shell tests
+cargo build -p asana-app         # the desktop binary
 ```
 
 Seeding the startup fixture (Milestone 3 benchmark):
@@ -221,6 +246,8 @@ python scripts/gen_fixture.py --out bench/asana_cache.db --tasks 10000
 |-----|---------|---------|
 | `check` | windows-latest, ubuntu-latest | `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` |
 | `oas-trim` | ubuntu-latest | trims the vendored OAS twice, asserts the outputs are byte-identical, validates the trimmed document, uploads it as an artifact |
+
+No git remote is configured in this checkout, so neither job has run here yet. The trim was reproduced locally (byte-identical outputs) and passes the same assertions the workflow makes.
 
 Local equivalents:
 
@@ -261,11 +288,10 @@ let page = match client.get_events(&projects[0].gid, None).await {
 
 Guarantees:
 
-- `{"data": ...}` envelopes are unwrapped; `next_page.offset` is followed with
-  `limit=100` and a hard 100-page safety cap.
+- `{"data": ...}` envelopes are unwrapped; pages are requested with `limit=100` and followed through `next_page.path` verbatim (with `offset` repaired if it is missing), under a hard 100-page cap.
 - Concurrency is capped at 4 in-flight requests and 100 requests/minute
   (token bucket, burst 10).
-- `429` honours `Retry-After` with exponential backoff, up to 3 attempts.
+- `429` honours `Retry-After` with per-attempt exponential backoff, up to 3 attempts. SPEC3 also asks for jitter; the current backoff does not add any.
 - `5xx`/timeout retries only for idempotent methods: a `POST` is never retried,
   so a timed-out task creation cannot duplicate.
 - `401` maps to `ApiError::Unauthorized` (clear credentials);

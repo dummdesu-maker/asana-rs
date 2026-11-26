@@ -1,6 +1,7 @@
 # asana-rs — full audit
 
-Audited at `513f8c0` (working tree clean). The first fix batch is recorded in
+Audited at `513f8c0` (working tree clean). Documentation conformance is
+audited separately in [SPEC-AUDIT.md](SPEC-AUDIT.md). The first fix batch is recorded in
 [Fix log](#fix-log) at the end of this document; everything not listed there is
 still open.
 

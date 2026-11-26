@@ -29,24 +29,28 @@ The upstream `Asana/openapi` repository is published under the MIT licence.
 The document is redistributed here unmodified for local code generation only.
 See https://github.com/Asana/openapi/blob/master/LICENSE for the canonical text.
 
+Note: SPEC3 section 3.1 asks for "Apache-2.0 attribution". The upstream
+repository ships an MIT licence, so this document follows the upstream
+licence; the SPEC text should be corrected rather than this file.
+
 ## Findings from exercising the document
 
-1. **The OAS does not declare ~GET /users/me~.** The only occurrence of that
+1. **The OAS does not declare `GET /users/me`.** The only occurrence of that
    path is inside a prose example. Asana supports it at runtime, so the client
-   implements it by hand and ~scripts/trim_oas.py~ deliberately excludes it
-   from ~KEEP_PATHS~. Any future codegen will not emit it.
-2. **Status codes are unquoted integers upstream** (~200:~ rather than ~"200"~),
-   which YAML parses as ~int~ keys. OpenAPI requires strings, and consumers such
+   implements it by hand and `scripts/trim_oas.py` deliberately excludes it
+   from `KEEP_PATHS`. Any future codegen will not emit it.
+2. **Status codes are unquoted integers upstream** (`200:` rather than `"200"`),
+   which YAML parses as `int` keys. OpenAPI requires strings, and consumers such
    as validators and generators reject integer keys, so the trimmer normalises
-   every ~responses~ key to a string.
-3. **~GET /users/{user_gid}/favorites~ exists** (line 70212 of the vendored
+   every `responses` key to a string.
+3. **`GET /users/{user_gid}/favorites` exists** (line 70212 of the vendored
    copy). Project favourites are therefore an available API surface, not a
    missing one; they stay out of scope only because favourites are a mixed
    resource list that needs its own table.
 
 ## Trimming
 
-The document is `3.5 MB and defines 460+ schemas. If full-spec generation
+The document is 3.5 MB and defines 460+ schemas. If full-spec generation
 produces uncompilable unions or unacceptable build times, run:
 
 ```text

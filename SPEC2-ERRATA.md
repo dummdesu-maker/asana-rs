@@ -1,3 +1,4 @@
+> **Historical.** This is the review that produced SPEC3 and is kept for provenance. [SPEC3.md](SPEC3.md) is authoritative, and [SPEC-AUDIT.md](SPEC-AUDIT.md) tracks conformance.
 # SPEC2 Errata — 21 required edits
 
 Applies to [SPEC2.md](SPEC2.md). Items are ordered by spec location; each gives a short **anchor** (the text to find) and **replacement** text. API facts are verified against the Asana OAS (the pinned `asana_oas.yaml`) and gpui-kit 0.11.0 docs.
