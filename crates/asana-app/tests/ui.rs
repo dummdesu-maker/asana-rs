@@ -413,6 +413,7 @@ fn toasts_land_in_the_system_inbox(cx: &mut TestAppContext) {
                 inbox_item("n2", true, "Older"),
             ],
             unread: 1,
+            error: None,
         },
     );
     assert_eq!(shell.update(cx, |view, _| view.inbox_item_count()), 2);
@@ -496,6 +497,7 @@ fn marking_read_clears_the_badge_and_moves_rows(cx: &mut TestAppContext) {
                 inbox_item("n2", false, "Older"),
             ],
             unread: 2,
+            error: None,
         },
     );
     assert_eq!(shell.update(cx, |view, _| view.unread_notifications()), 2);
@@ -1083,4 +1085,84 @@ fn custom_fields_render_in_both_views(cx: &mut TestAppContext) {
         window.refresh();
     })
     .expect("render the board with chips");
+}
+
+/// A failed Inbox load explains itself, and Retry is one click away.
+#[gpui_kit::test]
+fn a_failed_inbox_load_is_reported_in_the_pane(cx: &mut TestAppContext) {
+    let (window, shell) = open_shell(cx, fake_core());
+    apply(
+        cx,
+        window,
+        &shell,
+        CoreEvent::InboxLoaded {
+            items: Vec::new(),
+            unread: 0,
+            error: Some("Asana refused the Inbox request (Forbidden).".into()),
+        },
+    );
+    assert_eq!(
+        shell.update(cx, |view, _| view.inbox_error().map(str::to_string)),
+        Some("Asana refused the Inbox request (Forbidden).".to_string())
+    );
+
+    shell.update(cx, |view, cx| view.select_inbox(cx));
+    cx.update_window(window.into(), |_, window, cx| {
+        shell.update(cx, |_view, cx| cx.notify());
+        window.refresh();
+    })
+    .expect("render the error banner");
+
+    // A successful load clears it.
+    apply(
+        cx,
+        window,
+        &shell,
+        CoreEvent::InboxLoaded {
+            items: vec![inbox_item("n1", false, "Ship it")],
+            unread: 1,
+            error: None,
+        },
+    );
+    assert!(
+        shell
+            .update(cx, |view, _| view.inbox_error().map(str::to_string))
+            .is_none()
+    );
+}
+
+/// The left circle toggles read state both ways, and each way reaches the core.
+#[gpui_kit::test]
+fn the_inbox_circle_toggles_read_and_unread(cx: &mut TestAppContext) {
+    let (commands, mut sent) = tokio::sync::mpsc::unbounded_channel();
+    let (_events_tx, events) = async_channel::bounded(8);
+    let (window, shell) = open_shell(cx, CoreHandle::new_detached(commands, events));
+
+    apply(
+        cx,
+        window,
+        &shell,
+        CoreEvent::InboxLoaded {
+            items: vec![inbox_item("n1", true, "Ship it")],
+            unread: 0,
+            error: None,
+        },
+    );
+    assert_eq!(shell.update(cx, |view, _| view.inbox_item_count()), 1);
+
+    shell.update(cx, |view, cx| view.toggle_inbox_read("n1", cx));
+    assert_eq!(shell.update(cx, |view, _| view.unread_notifications()), 1);
+    shell.update(cx, |view, cx| view.toggle_inbox_read("n1", cx));
+    assert_eq!(shell.update(cx, |view, _| view.unread_notifications()), 0);
+
+    let mut unread = 0;
+    let mut read = 0;
+    while let Ok(command) = sent.try_recv() {
+        match command {
+            asana_core::CoreCommand::MarkNotificationsUnread { .. } => unread += 1,
+            asana_core::CoreCommand::MarkNotificationsRead { .. } => read += 1,
+            _ => {}
+        }
+    }
+    assert_eq!((unread, read), (1, 1), "both directions reach the core");
 }

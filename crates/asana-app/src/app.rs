@@ -161,6 +161,8 @@ pub struct AppShell {
     /// Asana's Inbox for the active workspace, newest first.
     inbox_items: Vec<InboxItem>,
     inbox_unread: usize,
+    /// Why the last Inbox load failed, shown in the pane when it is empty.
+    inbox_error: Option<String>,
     show_inbox: bool,
     inbox_source: InboxSource,
     inbox_filter: InboxFilter,
@@ -273,6 +275,7 @@ impl AppShell {
             notifications: Vec::new(),
             inbox_items: Vec::new(),
             inbox_unread: 0,
+            inbox_error: None,
             show_inbox: false,
             inbox_source: InboxSource::Activity,
             inbox_filter: InboxFilter::Inbox,
@@ -631,9 +634,14 @@ impl AppShell {
                     self.upsert_story(story);
                 }
             }
-            CoreEvent::InboxLoaded { items, unread } => {
+            CoreEvent::InboxLoaded {
+                items,
+                unread,
+                error,
+            } => {
                 self.inbox_items = items;
                 self.inbox_unread = unread;
+                self.inbox_error = error;
             }
             CoreEvent::SyncStateChanged { syncing, .. } => {
                 self.syncing = syncing;
@@ -856,6 +864,18 @@ impl AppShell {
         self.mark_all_inbox_read(cx);
     }
 
+    /// Toggles one Activity row's read state (UI tests drive this).
+    #[doc(hidden)]
+    pub fn toggle_inbox_read(&mut self, gid: &str, cx: &mut Context<Self>) {
+        self.toggle_inbox_item(gid.to_string(), cx);
+    }
+
+    /// The last Inbox load failure, as shown in the pane (UI tests only).
+    #[doc(hidden)]
+    pub fn inbox_error(&self) -> Option<&str> {
+        self.inbox_error.as_deref()
+    }
+
     /// Opens the Inbox on the System side (UI tests only).
     #[doc(hidden)]
     pub fn select_system_inbox(&mut self, cx: &mut Context<Self>) {
@@ -889,6 +909,34 @@ impl AppShell {
         self.inbox_unread = self.inbox_unread.saturating_sub(1);
         self.send(CoreCommand::MarkNotificationsRead { gids: vec![gid] });
         cx.notify();
+    }
+
+    /// Marks one server notification unread again, optimistically then via the core.
+    fn mark_inbox_item_unread(&mut self, gid: String, cx: &mut Context<Self>) {
+        let Some(item) = self.inbox_items.iter_mut().find(|item| item.gid == gid) else {
+            return;
+        };
+        if !item.is_read {
+            return;
+        }
+        item.is_read = false;
+        self.inbox_unread = self.inbox_unread.saturating_add(1);
+        self.send(CoreCommand::MarkNotificationsUnread { gids: vec![gid] });
+        cx.notify();
+    }
+
+    /// The left-hand circle on an Activity row: read when unread, unread when read.
+    fn toggle_inbox_item(&mut self, gid: String, cx: &mut Context<Self>) {
+        let read = self
+            .inbox_items
+            .iter()
+            .find(|item| item.gid == gid)
+            .map(|item| item.is_read);
+        match read {
+            Some(true) => self.mark_inbox_item_unread(gid, cx),
+            Some(false) => self.mark_inbox_item_read(gid, cx),
+            None => {}
+        }
     }
 
     /// Marks the whole Activity list read, optimistically and then via the core.
@@ -2115,6 +2163,7 @@ impl AppShell {
         let mut row = h_flex()
             .id(ElementId::Name(format!("task-{}", task.gid).into()))
             .w_full()
+            .overflow_hidden()
             .h(px(46.))
             .px_4()
             .gap_3()
@@ -2365,6 +2414,7 @@ impl AppShell {
                     h_flex()
                         .gap_2()
                         .items_center()
+                        .flex_wrap()
                         .children(field_chips)
                         .children(due.map(|due| due_chip(due, overdue, muted, danger, chip_bg)))
                         .children(
@@ -2609,6 +2659,43 @@ impl AppShell {
                 .text_color(muted),
             );
 
+        // When the last load failed, say so instead of claiming the user is
+        // caught up: an empty pane must explain itself.
+        let banner = (showing_activity && self.inbox_error.is_some()).then(|| {
+            let message = self.inbox_error.clone().unwrap_or_default();
+            div()
+                .px_6()
+                .pb_2()
+                .child(
+                    h_flex()
+                        .p_3()
+                        .gap_2()
+                        .items_center()
+                        .rounded_md()
+                        .bg(danger.opacity(0.12))
+                        .child(
+                            Icon::new(IconName::TriangleAlert)
+                                .w(px(15.))
+                                .h(px(15.))
+                                .text_color(danger),
+                        )
+                        .child(
+                            Label::new(message)
+                                .text_xs()
+                                .text_color(danger)
+                                .flex_1()
+                                .min_w(px(0.)),
+                        )
+                        .child(button("retry-inbox").label("Retry").compact().on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.send(CoreCommand::RefreshInbox);
+                                cx.notify();
+                            }),
+                        )),
+                )
+                .into_any_element()
+        });
+
         let today = Local::now().date_naive();
         let mut rows: Vec<AnyElement> = Vec::new();
         let mut last_date: Option<NaiveDate> = None;
@@ -2627,16 +2714,20 @@ impl AppShell {
                 if let Some(created) = item_created_at(&item) {
                     let date = created.date_naive();
                     if last_date != Some(date) {
-                        rows.push(day_heading(date, today));
+                        rows.push(day_heading(date, today, border));
                         last_date = Some(date);
                     }
                 }
                 rows.push(self.render_inbox_row(&item, muted, primary, cx));
             }
             if rows.is_empty() {
-                let text = match self.inbox_filter {
-                    InboxFilter::Inbox => "You are all caught up",
-                    InboxFilter::Read => "Nothing read yet",
+                let text = if self.inbox_error.is_some() {
+                    "No notifications loaded"
+                } else {
+                    match self.inbox_filter {
+                        InboxFilter::Inbox => "You are all caught up",
+                        InboxFilter::Read => "Nothing read yet",
+                    }
                 };
                 rows.push(empty_state(IconName::Inbox, text, cx));
             }
@@ -2644,7 +2735,7 @@ impl AppShell {
             for entry in self.notifications.clone() {
                 let date = entry.at.date_naive();
                 if last_date != Some(date) {
-                    rows.push(day_heading(date, today));
+                    rows.push(day_heading(date, today, border));
                     last_date = Some(date);
                 }
                 rows.push(render_system_row(&entry, muted, danger, warning, success));
@@ -2663,6 +2754,7 @@ impl AppShell {
             .child(header)
             .child(sources)
             .children(filters)
+            .children(banner)
             .child(toolbar)
             .child(
                 div().flex_1().overflow_y_scrollbar().child(
@@ -2686,16 +2778,17 @@ impl AppShell {
         primary: Hsla,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let border = cx.theme().border;
         let gid = item.gid.clone();
         let unread = !item.is_read;
         let actor = item
             .actor_name
             .clone()
-            .unwrap_or_else(|| "asana-rs".to_string());
-        let headline = inbox_headline(item);
+            .unwrap_or_else(|| "Asana".to_string());
+        let title = inbox_title(item);
         let body = inbox_body(item);
         let stamp = item_created_at(item).map(stamp_label);
-        let icon = inbox_icon(item.subtype.as_deref());
+        let toggle_gid = gid.clone();
 
         h_flex()
             .id(ElementId::Name(format!("inbox-item-{gid}").into()))
@@ -2707,14 +2800,29 @@ impl AppShell {
             .rounded_md()
             .cursor_pointer()
             .on_click(cx.listener(move |this, _, _, cx| {
-                this.mark_inbox_item_read(gid.clone(), cx);
+                this.toggle_inbox_item(toggle_gid.clone(), cx);
             }))
             .child(
-                Icon::new(icon)
+                // The left circle is the read toggle, as in the web Inbox.
+                div()
+                    .mt_1()
                     .w(px(16.))
                     .h(px(16.))
-                    .text_color(muted)
-                    .mt_1(),
+                    .flex_shrink_0()
+                    .rounded_full()
+                    .border_1()
+                    .border_color(if unread { primary } else { border })
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .children(unread.then(|| {
+                        div()
+                            .w(px(8.))
+                            .h(px(8.))
+                            .rounded_full()
+                            .bg(primary)
+                            .into_any_element()
+                    })),
             )
             .child(
                 v_flex()
@@ -2722,37 +2830,28 @@ impl AppShell {
                     .min_w(px(0.))
                     .gap_1()
                     .child(
-                        h_flex()
-                            .gap_2()
-                            .items_center()
-                            .child(
-                                Label::new(headline)
-                                    .text_sm()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .flex_1()
-                                    .truncate(),
-                            )
-                            .children(unread.then(|| {
-                                div()
-                                    .w(px(8.))
-                                    .h(px(8.))
-                                    .rounded_full()
-                                    .bg(primary)
-                                    .into_any_element()
-                            })),
+                        Label::new(title)
+                            .id(ElementId::Name(format!("inbox-title-{gid}").into()))
+                            .text_sm()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .truncate(),
                     )
                     .child(
                         h_flex()
                             .gap_2()
                             .items_center()
-                            .child(avatar(&actor, 20.))
+                            .child(avatar(&actor, 18.))
                             .child(
-                                Label::new(actor.clone())
-                                    .text_xs()
-                                    .font_weight(FontWeight::MEDIUM),
+                                Label::new(format!(
+                                    "{actor} {}",
+                                    inbox_action(item.subtype.as_deref())
+                                ))
+                                .text_xs()
+                                .font_weight(FontWeight::MEDIUM),
                             )
                             .children(stamp.map(|stamp| {
-                                Label::new(stamp)
+                                Label::new(format!("· {stamp}"))
+                                    .id(ElementId::Name(format!("inbox-stamp-{gid}").into()))
                                     .text_xs()
                                     .text_color(muted)
                                     .into_any_element()
@@ -2760,6 +2859,7 @@ impl AppShell {
                     )
                     .children(body.map(|body| {
                         Label::new(body)
+                            .id(ElementId::Name(format!("inbox-body-{gid}").into()))
                             .text_sm()
                             .text_color(muted)
                             .into_any_element()
@@ -3136,18 +3236,18 @@ fn item_created_at(item: &InboxItem) -> Option<DateTime<Local>> {
         .map(|instant| instant.with_timezone(&Local))
 }
 
-/// A day separator for the grouped inbox.
-fn day_heading(date: NaiveDate, today: NaiveDate) -> AnyElement {
-    h_flex()
+/// A day separator for the grouped inbox: a rule, then the label.
+fn day_heading(date: NaiveDate, today: NaiveDate, border: Hsla) -> AnyElement {
+    v_flex()
         .w_full()
-        .pt_4()
-        .pb_2()
         .gap_2()
-        .items_center()
+        .pt_3()
+        .pb_2()
+        .child(div().h(px(1.)).w_full().bg(border))
         .child(
             Label::new(day_label(date, today))
                 .id(ElementId::Name(format!("inbox-day-{date}").into()))
-                .text_sm()
+                .text_xs()
                 .font_weight(FontWeight::SEMIBOLD),
         )
         .into_any_element()
@@ -3179,39 +3279,32 @@ fn inbox_headline(item: &InboxItem) -> String {
     format!("{actor} {}", inbox_action(item.subtype.as_deref()))
 }
 
-/// The subject line: the task or project, then the story text when Asana sent it.
+/// The bold line of an Activity row: the work the notification is about, falling
+/// back to the story text and finally to the action phrase.
+fn inbox_title(item: &InboxItem) -> String {
+    item.subject_name
+        .clone()
+        .filter(|name| !name.trim().is_empty())
+        .or_else(|| {
+            item.story_text
+                .clone()
+                .filter(|text| !text.trim().is_empty())
+        })
+        .unwrap_or_else(|| inbox_headline(item))
+}
+
+/// The line under the actor: the story text, unless it is already the title.
 fn inbox_body(item: &InboxItem) -> Option<String> {
-    let mut parts: Vec<String> = Vec::new();
-    if let Some(subject) = item.subject_name.as_deref().filter(|name| !name.is_empty()) {
-        parts.push(subject.to_string());
-    }
-    if let Some(text) = item
+    let text = item
         .story_text
         .as_deref()
         .map(str::trim)
-        .filter(|text| !text.is_empty())
-    {
-        parts.push(text.to_string());
+        .filter(|text| !text.is_empty())?
+        .to_string();
+    if text == inbox_title(item) {
+        return None;
     }
-    if parts.is_empty() {
-        None
-    } else {
-        Some(parts.join(" - "))
-    }
-}
-
-fn inbox_icon(subtype: Option<&str>) -> IconName {
-    match subtype {
-        Some("comment_added") => IconName::MessageSquare,
-        Some("assigned") => IconName::UserPlus,
-        Some("completed") => IconName::CircleCheckBig,
-        Some("due_date_changed") => IconName::CalendarDays,
-        Some("added_to_project") | Some("added_to_portfolio") => IconName::FolderPlus,
-        Some("custom_field_changed") => IconName::Settings,
-        Some("status_update") => IconName::Megaphone,
-        Some("access_request") => IconName::Lock,
-        _ => IconName::Bell,
-    }
+    Some(text)
 }
 
 fn level_icon(level: ToastLevel) -> IconName {
@@ -3258,6 +3351,7 @@ fn field_chip(field: &FieldValue, task_gid: &str) -> AnyElement {
     let colour = crate::theme::annotation(field.color.as_deref().unwrap_or_default());
     h_flex()
         .flex_shrink_0()
+        .max_w(px(120.))
         .px_2()
         .py_1()
         .rounded_md()
@@ -3270,7 +3364,8 @@ fn field_chip(field: &FieldValue, task_gid: &str) -> AnyElement {
                 ))
                 .text_xs()
                 .font_weight(FontWeight::MEDIUM)
-                .text_color(colour),
+                .text_color(colour)
+                .truncate(),
         )
         .into_any_element()
 }

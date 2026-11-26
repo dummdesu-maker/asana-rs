@@ -335,7 +335,8 @@ core. It contains the full command and event set shipped today:
 `SelectMyTasks`, `SelectTask`, `RefreshView`, `SetWindowFocused`,
 `ToggleTaskComplete`, `CreateTask`, `UpdateTask`, `MoveTaskToSection`,
 `AddComment`, `RefreshInbox`, `MarkNotificationsRead`,
-`MarkAllNotificationsRead`, `SaveViewMode`, `Shutdown`.
+`MarkNotificationsUnread`, `MarkAllNotificationsRead`, `SaveViewMode`,
+`Shutdown`.
 
 `CoreEvent`: `AuthRequired`, `AuthSucceeded`, `SnapshotLoaded`,
 `WorkspaceDataUpdated`, `ViewTasksLoaded`, `TaskDetailLoaded`,
@@ -465,7 +466,10 @@ not collapsible (**[DEFERRED]**). The whole row opens the drawer.
 name and count header and card shells. Column width is derived from the window and
 section count and clamped to 220-360 px, so wide windows distribute the columns
 and narrow ones scroll. Cards carry the same custom-field chips, the due chip, the
-subtask count and the assignee avatar, so the board says as much as the list.
+subtask count and the assignee avatar, so the board says as much as the list; the
+chip row wraps and each chip is capped at 120 px, so a long value or a narrow
+column cannot push the card past its column. The list row clips instead of
+painting outside the pane.
 Drag-and-drop is **[DEFERRED]**; the section picker in the drawer is the
 acceptance path.
 
@@ -488,13 +492,19 @@ including its Select popups, leave it open.
 
 - **Activity** is Asana's own Inbox, fetched with
   `GET /users/{gid}/notifications?workspace=…` (scope `notifications:read`),
-  and mirrored into `notifications` keyed by workspace. Rows carry the actor, the
-  work object, the story text when Asana sends it, a subtype icon and an unread
-  dot; they are grouped by day, newest first. Because the API exposes no archive,
-  the split is `Inbox` (unread) and `Read`. Opening a row marks it read
-  optimistically and then through `markRead`, 50 gids per call; `Mark all read`
-  does the same for everything unread. A token without the scope is toasted once
-  and the poll stops retrying it.
+  and mirrored into `notifications` keyed by workspace. Each row follows the web
+  Inbox: a read circle on the left (click toggles read and unread, which issues
+  `markRead` or `markUnread` for that gid), a bold title taken from the work
+  object, a meta line with the actor's coloured avatar, the action and the
+  timestamp, and the story text underneath. Rows are grouped under day rules
+  ("Today", "Yesterday", then the date), newest first. Because the API exposes no
+  archive, the split is `Inbox` (unread) and `Read`; `Mark all read` covers
+  everything unread.
+- A failed load keeps its reason: `InboxLoaded` carries the error beside the
+  cached rows, the pane shows it in a banner with a **Retry** button, and the
+  empty state says "No notifications loaded" instead of "You are all caught up".
+  A token without the scope is toasted once, recorded, and not retried until the
+  token changes.
 - **System** is the app's own session log: sign-in, sync failures, rejected
   writes, connectivity. Level icons, headline plus body, timestamp, and
   `Clear all`; nothing to mark or archive.
@@ -540,8 +550,8 @@ and view mode.
 ## 6. Acceptance gates
 
 These are the checks that must pass before a milestone is called done. They
-describe the current, runnable suite (81 tests: 24 transport, 18
-cache/optimistic/sync, 14 engine, 21 shell, 4 ranking), not an aspiration.
+describe the current, runnable suite (83 tests: 24 transport, 18
+cache/optimistic/sync, 14 engine, 23 shell, 4 ranking), not an aspiration.
 
 **Milestone 1 - transport.**
 
@@ -570,10 +580,11 @@ cache/optimistic/sync, 14 engine, 21 shell, 4 ranking), not an aspiration.
 
 - `#[gpui_kit::test]` state tests: auth transitions, stale `view_id` drop,
   stale container payload drop, drawer open and close rules, both Inbox sides
-  (server rows and the System log), marking one and all read, palette open and
-  Enter, an unlisted task never becoming a row, a posted comment rendering once,
-  switching tasks without unmounting the drawer, the single view toggle, the
-  Catppuccin Macchiato tokens, and custom-field chips in both views.
+  (server rows and the System log), marking one and all read, toggling a row back
+  to unread and the load-error banner, palette open and Enter, an unlisted task
+  never becoming a row, a posted comment rendering once, switching tasks without
+  unmounting the drawer, the single view toggle, the Catppuccin Macchiato tokens,
+  and custom-field chips in both views.
 - The application builds with `cargo build -p asana-app`.
 - The benchmark procedure in 1.1 reports within the budgets on the reference
   machine.

@@ -26,12 +26,12 @@ polish/docs.
 |---|---|---|
 | Format | `cargo fmt --check` | clean |
 | Lints | `cargo clippy --workspace --all-targets -- -D warnings` | clean |
-| Tests | `cargo test --workspace` | 81 passed, 0 failed |
+| Tests | `cargo test --workspace` | 83 passed, 0 failed |
 | Build | `cargo build -p asana-app` | clean |
 | CLI | `asana-rs --print-db-path` | resolves the cache path |
 | Docs | no citation of a deleted spec, no broken code span | clean |
 
-Suite split: 24 transport, 18 cache/optimistic/sync, 14 engine, 21 shell, 4
+Suite split: 24 transport, 18 cache/optimistic/sync, 14 engine, 23 shell, 4
 ranking.
 
 ---
@@ -186,6 +186,17 @@ copy-paste section banners are gone.
 The container kind is stored with its gid; a My Tasks section move is refused
 before mutating; event drops warn and the channel is roomier; the suite gains
 echo, expired-token, Retry-After, palette-Enter and view-mode coverage.
+
+### Eighth pass — Inbox rows, error honesty, overflow
+
+Activity rows now follow the web Inbox: read circle, bold work-object title, actor
+with avatar and action, story text, and day rules; clicking the circle toggles
+read and unread through the two mark endpoints. A failed load keeps its reason on
+`InboxLoaded`, which the pane shows in a banner with Retry instead of claiming
+the user is caught up, and a non-scope failure is no longer toast-only. Board chip
+rows wrap and every chip is capped, so a card cannot overflow its column; the list
+row clips instead. Tests: the error banner, the read/unread toggle in both
+directions.
 
 ### Seventh pass — custom fields and colour
 

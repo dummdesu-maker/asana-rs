@@ -231,6 +231,10 @@ pub enum CoreCommand {
     },
     /// Mark every unread notification in the active workspace read.
     MarkAllNotificationsRead,
+    /// Mark the given notifications unread again.
+    MarkNotificationsUnread {
+        gids: Vec<String>,
+    },
     SaveViewMode(ViewMode),
     Shutdown,
 }
@@ -299,9 +303,13 @@ pub enum CoreEvent {
         story: StoryItem,
     },
     /// The server-side Inbox for the active workspace, newest first.
+    ///
+    /// error is the last load failure, kept beside the cached rows so the pane can
+    /// say why it may be empty instead of showing "all caught up".
     InboxLoaded {
         items: Vec<InboxItem>,
         unread: usize,
+        error: Option<String>,
     },
     SyncStateChanged {
         syncing: bool,

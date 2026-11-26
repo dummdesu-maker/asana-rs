@@ -112,6 +112,8 @@ pub struct Engine {
     /// Set when Asana refuses the Inbox because the token lacks
     /// notifications:read, so the poll stops retrying and toasting every tick.
     inbox_blocked: bool,
+    /// The last Inbox load failure, shown in the pane next to the cached rows.
+    inbox_error: Option<String>,
 }
 
 impl Engine {
@@ -138,6 +140,7 @@ impl Engine {
             last_synced_at: None,
             selected_task: None,
             inbox_blocked: false,
+            inbox_error: None,
         }
     }
 
@@ -263,6 +266,7 @@ impl Engine {
                 self.client = None;
                 // A fresh token may carry the scopes the previous one lacked.
                 self.inbox_blocked = false;
+                self.inbox_error = None;
                 self.bootstrap().await;
             }
             CoreCommand::SelectWorkspace { workspace_gid } => {
@@ -350,6 +354,9 @@ impl Engine {
             CoreCommand::MarkAllNotificationsRead => {
                 let gids = self.unread_notification_gids();
                 self.mark_notifications_read(gids).await
+            }
+            CoreCommand::MarkNotificationsUnread { gids } => {
+                self.mark_notifications_unread(gids).await
             }
             CoreCommand::SaveViewMode(mode) => {
                 let value = match mode {
@@ -1237,7 +1244,11 @@ impl Engine {
             return;
         };
         let unread = items.iter().filter(|item| !item.is_read).count();
-        self.emit(CoreEvent::InboxLoaded { items, unread });
+        self.emit(CoreEvent::InboxLoaded {
+            items,
+            unread,
+            error: self.inbox_error.clone(),
+        });
     }
 
     /// Fetches the server-side Inbox for the active workspace.
@@ -1254,20 +1265,31 @@ impl Engine {
         };
         match client.notifications("me", &workspace).await {
             Ok(items) => {
+                self.inbox_error = None;
                 if let Err(err) = self.db.replace_notifications(&workspace, &items) {
                     self.toast(ToastLevel::Error, format!("cache write failed: {err}"));
                 }
                 self.emit_inbox();
             }
-            Err(ApiError::Forbidden { .. }) => {
+            Err(ApiError::Forbidden { message }) => {
                 // A token without notifications:read would fail on every tick.
                 self.inbox_blocked = true;
+                self.inbox_error = Some(format!(
+                    "Asana refused the Inbox request ({message}). The token needs the notifications:read scope."
+                ));
                 self.toast(
                     ToastLevel::Warning,
                     "the Inbox needs the notifications:read scope on this token",
                 );
+                self.emit_inbox();
             }
-            Err(error) => self.handle_api_error(&error, "could not load the Inbox"),
+            Err(error) => {
+                // Keep the reason beside the cached rows: an empty pane must be
+                // able to say why it is empty.
+                self.inbox_error = Some(error.to_string());
+                self.emit_inbox();
+                self.handle_api_error(&error, "could not load the Inbox");
+            }
         }
     }
 
@@ -1322,11 +1344,60 @@ impl Engine {
         }
     }
 
-    fn revert_notifications_read(&mut self, gids: &[String]) {
+    /// Marks notifications unread again: cache first, then the server.
+    async fn mark_notifications_unread(&mut self, gids: Vec<String>) {
+        if gids.is_empty() {
+            return;
+        }
+        let Some(workspace) = self.workspace_gid.clone() else {
+            return;
+        };
+        self.set_notifications_read(&gids, false);
+
+        let client = match self.client().await {
+            Ok(client) => client,
+            Err(err) => {
+                self.set_notifications_read(&gids, true);
+                self.toast(ToastLevel::Error, err.to_string());
+                return;
+            }
+        };
+
+        for chunk in gids.chunks(50) {
+            match client
+                .mark_notifications("me", &workspace, chunk, false)
+                .await
+            {
+                Ok(result) => {
+                    if !result.failed_gids.is_empty() {
+                        self.toast(
+                            ToastLevel::Warning,
+                            format!(
+                                "{} notification(s) could not be marked unread",
+                                result.failed_gids.len()
+                            ),
+                        );
+                        self.set_notifications_read(&result.failed_gids, true);
+                    }
+                }
+                Err(error) => {
+                    self.set_notifications_read(&gids, true);
+                    self.handle_api_error(&error, "could not mark the notification unread");
+                    return;
+                }
+            }
+        }
+    }
+
+    fn set_notifications_read(&mut self, gids: &[String], read: bool) {
         for gid in gids {
-            let _ = self.db.set_notification_read(gid, false);
+            let _ = self.db.set_notification_read(gid, read);
         }
         self.emit_inbox();
+    }
+
+    fn revert_notifications_read(&mut self, gids: &[String]) {
+        self.set_notifications_read(gids, false);
     }
 
     // ------------------------------------------------------------------ sync

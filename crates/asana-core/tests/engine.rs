@@ -836,7 +836,7 @@ async fn the_inbox_loads_from_the_api_and_marks_read() {
         .into_iter()
         .rev()
         .find_map(|event| match event {
-            CoreEvent::InboxLoaded { items, unread } => Some((items, unread)),
+            CoreEvent::InboxLoaded { items, unread, .. } => Some((items, unread)),
             _ => None,
         })
         .expect("the bootstrap must load the inbox");
