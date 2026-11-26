@@ -1387,3 +1387,29 @@ fn a_field_opens_a_dropdown(cx: &mut TestAppContext) {
     })
     .expect("render the dropdown");
 }
+
+/// Copying a task link puts the Asana URL on the clipboard.
+#[gpui_kit::test]
+fn copying_a_task_link_uses_the_asana_url(cx: &mut TestAppContext) {
+    let (window, shell) = open_shell(cx, fake_core());
+    shell.update(cx, |view, _| view.request_task("t1".into()));
+    apply(
+        cx,
+        window,
+        &shell,
+        CoreEvent::TaskDetailLoaded {
+            requested_gid: "t1".into(),
+            task: detail("t1", "Task 1"),
+            subtasks: Vec::new(),
+            stories: Vec::new(),
+        },
+    );
+
+    shell.update(cx, |view, cx| view.copy_task_link(cx));
+
+    let item = cx.read_from_clipboard().expect("a clipboard entry");
+    assert_eq!(
+        item.text().as_deref(),
+        Some("https://app.asana.com/0/0/t1/f")
+    );
+}

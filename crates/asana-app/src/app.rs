@@ -1295,19 +1295,6 @@ impl AppShell {
             .pb_3()
             .border_b_1()
             .border_color(border)
-            .child(
-                Icon::new(IconName::SquareCheckBig)
-                    .w(px(15.))
-                    .h(px(15.))
-                    .text_color(muted),
-            )
-            .child(
-                Label::new("Task details")
-                    .text_xs()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(muted),
-            )
-            .child(div().flex_1())
             .child({
                 let complete_gid = task_gid.clone();
                 let completed = detail.completed;
@@ -1336,6 +1323,14 @@ impl AppShell {
                         cx.notify();
                     }))
             })
+            .child(div().flex_1())
+            .child(
+                button("copy-task-link")
+                    .icon(IconName::Link)
+                    .compact()
+                    .tooltip("Copy task link")
+                    .on_click(cx.listener(|this, _, _, cx| this.copy_task_link(cx))),
+            )
             .child(
                 button("close-drawer")
                     .icon(IconName::X)
@@ -1343,7 +1338,6 @@ impl AppShell {
                     .tooltip("Close")
                     .on_click(cx.listener(|this, _, _, cx| this.close_drawer(cx))),
             );
-
         let title_area = match self.title_edit.clone() {
             Some(input) => h_flex()
                 .gap_2()
@@ -2191,6 +2185,18 @@ impl AppShell {
             ),
         )
         .into_any_element()
+    }
+
+    /// Copies the open task's web link.
+    #[doc(hidden)]
+    pub fn copy_task_link(&mut self, cx: &mut Context<Self>) {
+        let Some(task_gid) = self.selected_task.clone() else {
+            return;
+        };
+        let link = format!("https://app.asana.com/0/0/{task_gid}/f");
+        cx.write_to_clipboard(ClipboardItem::new_string(link));
+        self.push_notification(ToastLevel::Success, "Task link copied".to_string());
+        cx.notify();
     }
 
     /// Builds the calendar used by the drawer's due row.
