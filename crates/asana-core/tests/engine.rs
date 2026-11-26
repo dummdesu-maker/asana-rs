@@ -105,6 +105,23 @@ async fn mount_bootstrap(server: &MockServer) {
         .await;
 
     Mock::given(method("GET"))
+        .and(path("/users/me/notifications"))
+        .and(query_param("workspace", "w1"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": [{
+                "gid": "n1",
+                "created_at": "2026-11-25T10:00:00.000Z",
+                "is_read": false,
+                "story_resource_subtype": "comment_added",
+                "created_by": { "gid": "u1", "name": "Ada Lovelace" },
+                "work_objects": [{ "gid": "t1", "resource_type": "task", "name": "Ship it" }],
+                "story": { "gid": "st1", "text": "hello" }
+            }]
+        })))
+        .mount(server)
+        .await;
+
+    Mock::given(method("GET"))
         .and(path("/projects/p1/tasks"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
             "data": [{
@@ -790,5 +807,90 @@ async fn creating_a_subtask_keeps_it_out_of_the_project_list() {
     assert!(
         body["data"].get("projects").is_none(),
         "a subtask create must not carry projects: {body}"
+    );
+}
+
+/// The Inbox is a server resource: bootstrap loads it, and marking a row read
+/// posts to the documented endpoint and clears the badge.
+#[tokio::test]
+async fn the_inbox_loads_from_the_api_and_marks_read() {
+    let server = MockServer::start().await;
+    mount_bootstrap(&server).await;
+    mount_initial_sync_token(&server, "tok1").await;
+
+    Mock::given(method("POST"))
+        .and(path("/users/me/notifications/markRead"))
+        .and(body_json(json!({
+            "data": { "workspace": "w1", "notification_gids": ["n1"] }
+        })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": { "failed_gids": [] }
+        })))
+        .mount(&server)
+        .await;
+
+    let (mut engine, rx) = engine(&server);
+    engine.handle(CoreCommand::Init).await;
+
+    let inbox = collect(&rx)
+        .into_iter()
+        .rev()
+        .find_map(|event| match event {
+            CoreEvent::InboxLoaded { items, unread } => Some((items, unread)),
+            _ => None,
+        })
+        .expect("the bootstrap must load the inbox");
+    assert_eq!(inbox.0.len(), 1);
+    assert_eq!(inbox.1, 1, "one unread notification");
+
+    engine
+        .handle(CoreCommand::MarkNotificationsRead {
+            gids: vec!["n1".into()],
+        })
+        .await;
+
+    let unread = collect(&rx)
+        .into_iter()
+        .rev()
+        .find_map(|event| match event {
+            CoreEvent::InboxLoaded { unread, .. } => Some(unread),
+            _ => None,
+        })
+        .expect("marking read re-emits the inbox");
+    assert_eq!(unread, 0);
+
+    let items = engine.db().notifications("w1").expect("cached inbox");
+    assert!(items[0].is_read, "the cache must record the read state");
+}
+
+/// Marking everything read uses the gids the cache knows, through the same call.
+#[tokio::test]
+async fn marking_all_read_clears_every_unread_row() {
+    let server = MockServer::start().await;
+    mount_bootstrap(&server).await;
+    mount_initial_sync_token(&server, "tok1").await;
+
+    Mock::given(method("POST"))
+        .and(path("/users/me/notifications/markRead"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": { "failed_gids": [] }
+        })))
+        .mount(&server)
+        .await;
+
+    let (mut engine, rx) = engine(&server);
+    engine.handle(CoreCommand::Init).await;
+    collect(&rx);
+
+    engine.handle(CoreCommand::MarkAllNotificationsRead).await;
+    collect(&rx);
+
+    assert!(
+        engine
+            .db()
+            .unread_notification_gids("w1")
+            .expect("unread")
+            .is_empty(),
+        "every unread row must be marked read"
     );
 }

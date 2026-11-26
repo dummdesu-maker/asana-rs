@@ -13,7 +13,8 @@ use tracing::{debug, warn};
 
 use crate::error::{ApiError, AsanaErrorDetail, SyncError};
 use crate::models::{
-    DataEnvelope, Event, Project, Section, Story, Task, User, UserTaskList, Workspace,
+    DataEnvelope, Event, MarkNotificationsResult, Notification, Project, Section, Story, Task,
+    User, UserTaskList, Workspace,
 };
 use crate::{BASE_URL, TASK_DETAIL_FIELDS, TASK_LIST_FIELDS};
 
@@ -275,6 +276,63 @@ impl AsanaClient {
         let path = format!("/user_task_lists/{user_task_list_gid}/tasks");
         self.get_paginated(&path, &[("opt_fields", TASK_LIST_FIELDS)])
             .await
+    }
+
+    // -------------------------------------------------------------- inbox
+
+    /// opt_fields the notifications endpoint accepts.
+    ///
+    /// Unlike most endpoints this one publishes an enum rather than free text, so
+    /// granular paths such as story.text are rejected; story arrives whole.
+    pub const NOTIFICATION_FIELDS: &'static str = "created_at,created_by,created_by.name,is_read,priority_classification,story,story_resource_subtype,work_objects,work_objects.name";
+
+    /// `GET /users/{gid}/notifications` for one workspace.
+    ///
+    /// Returns the user's active, unarchived Inbox notifications, newest first.
+    /// The endpoint is scoped to the authenticated user, so `user_gid` is
+    /// normally the id of `me`.
+    pub async fn notifications(
+        &self,
+        user_gid: &str,
+        workspace_gid: &str,
+    ) -> Result<Vec<Notification>, ApiError> {
+        let path = format!("/users/{user_gid}/notifications");
+        self.get_paginated(
+            &path,
+            &[
+                ("workspace", workspace_gid),
+                ("opt_fields", Self::NOTIFICATION_FIELDS),
+            ],
+        )
+        .await
+    }
+
+    /// Marks notifications read (`read`) or unread, reporting the gids that failed.
+    pub async fn mark_notifications(
+        &self,
+        user_gid: &str,
+        workspace_gid: &str,
+        notification_gids: &[String],
+        read: bool,
+    ) -> Result<MarkNotificationsResult, ApiError> {
+        let action = if read { "markRead" } else { "markUnread" };
+        let path = format!("/users/{user_gid}/notifications/{action}");
+        let body = serde_json::json!({
+            "data": { "workspace": workspace_gid, "notification_gids": notification_gids }
+        });
+        let text = self
+            .send(
+                Method::POST,
+                &path,
+                &[("opt_fields", "failed_gids")],
+                Some(&body),
+            )
+            .await?;
+        let envelope: DataEnvelope<MarkNotificationsResult> =
+            serde_json::from_str(&text).map_err(|err| ApiError::Malformed {
+                message: format!("expected failed_gids: {err}"),
+            })?;
+        Ok(envelope.data)
     }
 
     // --------------------------------------------------------------- events

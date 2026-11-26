@@ -5,18 +5,18 @@
 
 use std::path::Path;
 
-use asana_api::{Project, Section, Story, Task, User, Workspace};
+use asana_api::{Notification, Project, Section, Story, Task, User, Workspace};
 use chrono::Utc;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::protocol::{
-    ProjectRef, ProjectSummary, SearchTaskEntry, SectionSummary, StoryItem, TaskDetail,
+    InboxItem, ProjectRef, ProjectSummary, SearchTaskEntry, SectionSummary, StoryItem, TaskDetail,
     TaskListItem, UserSummary, WorkspaceSummary,
 };
 use crate::timeutil::is_overdue_at;
 
 /// Current schema version written into `PRAGMA user_version`.
-pub const SCHEMA_VERSION: i64 = 2;
+pub const SCHEMA_VERSION: i64 = 3;
 
 /// The plain-text and HTML notes stored for a task.
 pub type StoredNotes = (Option<String>, Option<String>);
@@ -171,6 +171,29 @@ impl Db {
                  CREATE INDEX IF NOT EXISTS idx_tasks_sync_pending
                      ON tasks(sync_pending) WHERE sync_pending = 1;
                  PRAGMA user_version = 2;
+                 COMMIT;",
+            )?;
+        }
+        if version < 3 {
+            // The server-side Inbox, mirroring the Notifications API.
+            self.conn.execute_batch(
+                "BEGIN;
+                 CREATE TABLE IF NOT EXISTS notifications (
+                     gid TEXT PRIMARY KEY,
+                     workspace_gid TEXT NOT NULL,
+                     created_at TEXT,
+                     is_read INTEGER NOT NULL DEFAULT 0,
+                     actor_name TEXT,
+                     subtype TEXT,
+                     subject_gid TEXT,
+                     subject_kind TEXT,
+                     subject_name TEXT,
+                     story_text TEXT,
+                     raw_json TEXT
+                 );
+                 CREATE INDEX IF NOT EXISTS idx_notifications_workspace_created
+                     ON notifications(workspace_gid, created_at DESC);
+                 PRAGMA user_version = 3;
                  COMMIT;",
             )?;
         }
@@ -949,6 +972,107 @@ impl Db {
             params![resource_gid, token, updated_at],
         )?;
         Ok(())
+    }
+
+    // ---------------------------------------------------------------- inbox
+
+    /// Replaces the cached Inbox for a workspace from a full page set.
+    pub fn replace_notifications(
+        &mut self,
+        workspace_gid: &str,
+        items: &[Notification],
+    ) -> Result<(), DbError> {
+        let transaction = self.conn.transaction()?;
+        transaction.execute(
+            "DELETE FROM notifications WHERE workspace_gid = ?1",
+            params![workspace_gid],
+        )?;
+        {
+            let mut statement = transaction.prepare(
+                "INSERT INTO notifications (gid, workspace_gid, created_at, is_read, actor_name,
+                                            subtype, subject_gid, subject_kind, subject_name,
+                                            story_text, raw_json)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+                 ON CONFLICT(gid) DO UPDATE SET
+                     workspace_gid = excluded.workspace_gid,
+                     created_at = excluded.created_at,
+                     is_read = excluded.is_read,
+                     actor_name = excluded.actor_name,
+                     subtype = excluded.subtype,
+                     subject_gid = excluded.subject_gid,
+                     subject_kind = excluded.subject_kind,
+                     subject_name = excluded.subject_name,
+                     story_text = excluded.story_text,
+                     raw_json = excluded.raw_json",
+            )?;
+            for item in items {
+                let work = item.work_objects.first();
+                statement.execute(params![
+                    item.gid,
+                    workspace_gid,
+                    item.created_at,
+                    item.is_read as i64,
+                    item.created_by
+                        .as_ref()
+                        .and_then(|actor| actor.name.clone()),
+                    item.story_resource_subtype,
+                    work.map(|work| work.gid.clone()),
+                    work.and_then(|work| work.resource_type.clone()),
+                    work.and_then(|work| work.name.clone()),
+                    item.story.as_ref().and_then(|story| story.text.clone()),
+                    serde_json::to_string(item)?,
+                ])?;
+            }
+        }
+        transaction.commit()?;
+        Ok(())
+    }
+
+    /// The cached Inbox for a workspace, newest first.
+    pub fn notifications(&self, workspace_gid: &str) -> Result<Vec<InboxItem>, DbError> {
+        let mut statement = self.conn.prepare(
+            "SELECT gid, created_at, is_read, actor_name, subtype, subject_gid, subject_kind,
+                    subject_name, story_text
+             FROM notifications WHERE workspace_gid = ?1
+             ORDER BY created_at DESC, gid DESC",
+        )?;
+        let rows = statement
+            .query_map(params![workspace_gid], |row| {
+                Ok(InboxItem {
+                    gid: row.get(0)?,
+                    created_at: row.get(1)?,
+                    is_read: row.get::<_, i64>(2)? != 0,
+                    actor_name: row.get(3)?,
+                    subtype: row.get(4)?,
+                    subject_gid: row.get(5)?,
+                    subject_kind: row.get(6)?,
+                    subject_name: row.get(7)?,
+                    story_text: row.get(8)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    /// Sets one notification's read flag.
+    pub fn set_notification_read(&self, gid: &str, read: bool) -> Result<(), DbError> {
+        self.conn.execute(
+            "UPDATE notifications SET is_read = ?2 WHERE gid = ?1",
+            params![gid, read as i64],
+        )?;
+        Ok(())
+    }
+
+    /// GIDs of the unread notifications in a workspace, newest first.
+    pub fn unread_notification_gids(&self, workspace_gid: &str) -> Result<Vec<String>, DbError> {
+        let mut statement = self.conn.prepare(
+            "SELECT gid FROM notifications WHERE workspace_gid = ?1 AND is_read = 0
+             ORDER BY created_at DESC, gid DESC",
+        )?;
+        let rows = statement
+            .query_map(params![workspace_gid], |row| row.get(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
     }
 
     // ------------------------------------------------------- crash consistency

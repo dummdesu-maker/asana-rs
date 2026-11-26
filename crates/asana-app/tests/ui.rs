@@ -2,8 +2,8 @@
 
 use asana_app::AppShell;
 use asana_core::{
-    CoreEvent, CoreHandle, SearchTaskEntry, SectionSummary, StoryItem, TaskDetail, TaskListItem,
-    ToastLevel, UserSummary, ViewMode,
+    CoreEvent, CoreHandle, InboxItem, SearchTaskEntry, SectionSummary, StoryItem, TaskDetail,
+    TaskListItem, ToastLevel, UserSummary, ViewMode,
 };
 use gpui_kit::{
     AppContext as _, Bounds, Entity, Point, Size, TestAppContext, WindowBounds, WindowHandle,
@@ -51,6 +51,20 @@ fn apply(
         shell.update(cx, |view, cx| view.handle_event(event, cx))
     })
     .expect("apply event");
+}
+
+fn inbox_item(gid: &str, is_read: bool, subject: &str) -> InboxItem {
+    InboxItem {
+        gid: gid.to_string(),
+        created_at: Some("2026-11-25T10:00:00.000Z".into()),
+        is_read,
+        actor_name: Some("Marco".into()),
+        subtype: Some("comment_added".into()),
+        subject_gid: Some("t1".into()),
+        subject_kind: Some("task".into()),
+        subject_name: Some(subject.to_string()),
+        story_text: Some("looks good".into()),
+    }
 }
 
 fn task(gid: &str, name: &str) -> TaskListItem {
@@ -348,9 +362,9 @@ fn the_authenticated_shell_renders_sections_and_rows(cx: &mut TestAppContext) {
     .expect("render the authenticated shell");
 }
 
-/// Toasts feed the inbox; opening it clears the badge.
+/// Toasts become System notices; the badge belongs to Asana's Inbox, not to them.
 #[gpui_kit::test]
-fn toasts_land_in_the_inbox(cx: &mut TestAppContext) {
+fn toasts_land_in_the_system_inbox(cx: &mut TestAppContext) {
     let (window, shell) = open_shell(cx, fake_core());
 
     apply(
@@ -363,18 +377,43 @@ fn toasts_land_in_the_inbox(cx: &mut TestAppContext) {
         },
     );
     assert_eq!(shell.update(cx, |view, _| view.notification_count()), 1);
+    assert_eq!(
+        shell.update(cx, |view, _| view.unread_notifications()),
+        0,
+        "local notices must not drive the server badge"
+    );
+
+    // The server side arrives as its own event.
+    apply(
+        cx,
+        window,
+        &shell,
+        CoreEvent::InboxLoaded {
+            items: vec![
+                inbox_item("n1", false, "Ship it"),
+                inbox_item("n2", true, "Older"),
+            ],
+            unread: 1,
+        },
+    );
+    assert_eq!(shell.update(cx, |view, _| view.inbox_item_count()), 2);
     assert_eq!(shell.update(cx, |view, _| view.unread_notifications()), 1);
 
-    shell.update(cx, |view, cx| view.select_inbox(cx));
+    shell.update(cx, |view, cx| view.select_system_inbox(cx));
     assert!(shell.update(cx, |view, _| view.inbox_open()));
-    assert_eq!(shell.update(cx, |view, _| view.unread_notifications()), 0);
 
-    // Rendering the inbox must not panic, even with entries present.
+    // Rendering either side must not panic.
     cx.update_window(window.into(), |_, window, cx| {
         shell.update(cx, |_view, cx| cx.notify());
         window.refresh();
     })
-    .expect("render the inbox");
+    .expect("render the system inbox");
+    shell.update(cx, |view, cx| view.select_inbox(cx));
+    cx.update_window(window.into(), |_, window, cx| {
+        shell.update(cx, |_view, cx| cx.notify());
+        window.refresh();
+    })
+    .expect("render the activity inbox");
 }
 
 /// A response for a container the user already left must not replace the
@@ -420,28 +459,60 @@ fn a_payload_for_another_container_is_ignored(cx: &mut TestAppContext) {
     );
 }
 
-/// Archiving moves entries out of Activity and clears the badge.
+/// Marking read is the only split the Notifications API offers: the badge clears
+/// and the rows move to Read.
 #[gpui_kit::test]
-fn archiving_all_notifications_moves_them_to_archive(cx: &mut TestAppContext) {
-    let (window, shell) = open_shell(cx, fake_core());
-    for message in ["could not save the task: invalid request", "phone home"] {
-        apply(
-            cx,
-            window,
-            &shell,
-            CoreEvent::Toast {
-                level: ToastLevel::Error,
-                message: message.into(),
-            },
-        );
-    }
-    assert_eq!(shell.update(cx, |view, _| view.notification_count()), 2);
+fn marking_read_clears_the_badge_and_moves_rows(cx: &mut TestAppContext) {
+    let (commands, mut sent) = tokio::sync::mpsc::unbounded_channel();
+    let (_events_tx, events) = async_channel::bounded(8);
+    let (window, shell) = open_shell(cx, CoreHandle::new_detached(commands, events));
 
-    shell.update(cx, |view, cx| view.select_inbox(cx));
-    shell.update(cx, |view, cx| view.archive_all_notifications(cx));
+    apply(
+        cx,
+        window,
+        &shell,
+        CoreEvent::InboxLoaded {
+            items: vec![
+                inbox_item("n1", false, "Ship it"),
+                inbox_item("n2", false, "Older"),
+            ],
+            unread: 2,
+        },
+    );
+    assert_eq!(shell.update(cx, |view, _| view.unread_notifications()), 2);
 
-    assert_eq!(shell.update(cx, |view, _| view.archived_notifications()), 2);
+    shell.update(cx, |view, cx| view.mark_item_read("n1", cx));
+    assert_eq!(shell.update(cx, |view, _| view.unread_notifications()), 1);
+    assert_eq!(
+        shell.update(cx, |view, _| view.read_notification_count()),
+        1
+    );
+
+    shell.update(cx, |view, cx| view.mark_all_read(cx));
     assert_eq!(shell.update(cx, |view, _| view.unread_notifications()), 0);
+    assert_eq!(
+        shell.update(cx, |view, _| view.read_notification_count()),
+        2
+    );
+
+    let mut single = 0;
+    let mut all = 0;
+    while let Ok(command) = sent.try_recv() {
+        match command {
+            asana_core::CoreCommand::MarkNotificationsRead { gids }
+                if gids == vec!["n1".to_string()] =>
+            {
+                single += 1
+            }
+            asana_core::CoreCommand::MarkAllNotificationsRead => all += 1,
+            _ => {}
+        }
+    }
+    assert_eq!(
+        (single, all),
+        (1, 1),
+        "one row marks one id, then everything"
+    );
 }
 
 #[gpui_kit::test]

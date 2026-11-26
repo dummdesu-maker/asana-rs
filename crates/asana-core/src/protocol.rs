@@ -128,6 +128,24 @@ pub struct StoryItem {
     pub sync_pending: bool,
 }
 
+/// One row of the server-side Inbox.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InboxItem {
+    pub gid: String,
+    pub created_at: Option<String>,
+    pub is_read: bool,
+    /// Who produced the underlying activity, when Asana knows.
+    pub actor_name: Option<String>,
+    /// The story subtype that produced the notification, for example comment_added.
+    pub subtype: Option<String>,
+    /// The task or project the notification is about.
+    pub subject_gid: Option<String>,
+    pub subject_kind: Option<String>,
+    pub subject_name: Option<String>,
+    /// The story text, when the endpoint fills it in.
+    pub story_text: Option<String>,
+}
+
 /// Entry of the command-palette search index.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SearchTaskEntry {
@@ -194,6 +212,14 @@ pub enum CoreCommand {
         task_gid: String,
         text: String,
     },
+    /// Re-fetch the server-side Inbox for the active workspace.
+    RefreshInbox,
+    /// Mark the given notifications read.
+    MarkNotificationsRead {
+        gids: Vec<String>,
+    },
+    /// Mark every unread notification in the active workspace read.
+    MarkAllNotificationsRead,
     SaveViewMode(ViewMode),
     Shutdown,
 }
@@ -260,6 +286,11 @@ pub enum CoreEvent {
         task_gid: String,
         temp_gid: Option<String>,
         story: StoryItem,
+    },
+    /// The server-side Inbox for the active workspace, newest first.
+    InboxLoaded {
+        items: Vec<InboxItem>,
+        unread: usize,
     },
     SyncStateChanged {
         syncing: bool,

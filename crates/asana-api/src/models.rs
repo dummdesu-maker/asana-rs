@@ -170,3 +170,54 @@ impl Event {
         self.action.as_deref()
     }
 }
+
+/// A reference to another Asana resource, by gid, type and name.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct NamedResource {
+    pub gid: String,
+    #[serde(default)]
+    pub resource_type: Option<String>,
+    #[serde(default)]
+    pub name: Option<String>,
+}
+
+/// The story that produced a notification, when the activity is exposed through
+/// the Stories API. The text arrives only when Asana fills it in.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct StoryRef {
+    pub gid: String,
+    #[serde(default)]
+    pub resource_type: Option<String>,
+    #[serde(default)]
+    pub resource_subtype: Option<String>,
+    #[serde(default)]
+    pub text: Option<String>,
+}
+
+/// One notification from the authenticated user's Inbox.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct Notification {
+    pub gid: String,
+    #[serde(default)]
+    pub created_at: Option<String>,
+    #[serde(default)]
+    pub is_read: bool,
+    /// The stable public subtype of the story that produced the notification,
+    /// for example comment_added.
+    #[serde(default)]
+    pub story_resource_subtype: Option<String>,
+    #[serde(default)]
+    pub created_by: Option<NamedResource>,
+    /// The task, project or portfolio the notification is about.
+    #[serde(default)]
+    pub work_objects: Vec<NamedResource>,
+    #[serde(default)]
+    pub story: Option<StoryRef>,
+}
+
+/// GIDs a mark-read or mark-unread call could not update.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
+pub struct MarkNotificationsResult {
+    #[serde(default)]
+    pub failed_gids: Vec<String>,
+}

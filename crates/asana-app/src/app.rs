@@ -10,8 +10,9 @@ use std::time::Instant;
 use chrono::{DateTime, Local, NaiveDate, Timelike};
 
 use asana_core::{
-    CoreCommand, CoreEvent, CoreHandle, DueUpdate, ProjectSummary, SearchTaskEntry, SectionSummary,
-    StoryItem, TaskDetail, TaskListItem, ToastLevel, UserSummary, ViewMode, WorkspaceSummary,
+    CoreCommand, CoreEvent, CoreHandle, DueUpdate, InboxItem, ProjectSummary, SearchTaskEntry,
+    SectionSummary, StoryItem, TaskDetail, TaskListItem, ToastLevel, UserSummary, ViewMode,
+    WorkspaceSummary,
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
@@ -70,7 +71,7 @@ impl SelectItem for PickerItem {
     }
 }
 
-/// One entry of the in-app inbox.
+/// One app-local notice: sign-in, sync failures, rejected writes, connectivity.
 #[derive(Clone)]
 struct NotificationEntry {
     id: u64,
@@ -78,15 +79,21 @@ struct NotificationEntry {
     title: String,
     body: String,
     at: DateTime<Local>,
-    read: bool,
-    archived: bool,
 }
 
-/// Which slice of the inbox is showing.
+/// Which inbox is showing: Asana's server-side Inbox, or the app's own notices.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum InboxTab {
+enum InboxSource {
     Activity,
-    Archive,
+    System,
+}
+
+/// Which half of the server-side Inbox is showing. The Notifications API has no
+/// archive, so read/unread is the only split.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum InboxFilter {
+    Inbox,
+    Read,
 }
 
 /// One flattened row of the center list: a section header or a task.
@@ -148,9 +155,12 @@ pub struct AppShell {
     subtask_input: Entity<InputState>,
     comment_input: Entity<InputState>,
     notifications: Vec<NotificationEntry>,
-    unread_notifications: usize,
+    /// Asana's Inbox for the active workspace, newest first.
+    inbox_items: Vec<InboxItem>,
+    inbox_unread: usize,
     show_inbox: bool,
-    inbox_tab: InboxTab,
+    inbox_source: InboxSource,
+    inbox_filter: InboxFilter,
     next_notification_id: u64,
     bootstrapped: bool,
     _pump: Task<()>,
@@ -257,9 +267,11 @@ impl AppShell {
             subtask_input,
             comment_input,
             notifications: Vec::new(),
-            unread_notifications: 0,
+            inbox_items: Vec::new(),
+            inbox_unread: 0,
             show_inbox: false,
-            inbox_tab: InboxTab::Activity,
+            inbox_source: InboxSource::Activity,
+            inbox_filter: InboxFilter::Inbox,
             next_notification_id: 1,
             bootstrapped: false,
             _activation: Some(activation),
@@ -326,22 +338,24 @@ impl AppShell {
         self.selected_task.as_deref()
     }
 
-    /// Number of inbox entries.
+    /// Number of app-local notices (the System side of the Inbox).
     pub fn notification_count(&self) -> usize {
         self.notifications.len()
     }
 
-    /// Unread badge count.
+    /// Unread count of the server-side Inbox, which is the sidebar badge.
     pub fn unread_notifications(&self) -> usize {
-        self.unread_notifications
+        self.inbox_unread
     }
 
-    /// Number of archived inbox entries.
-    pub fn archived_notifications(&self) -> usize {
-        self.notifications
-            .iter()
-            .filter(|entry| entry.archived)
-            .count()
+    /// Number of server-side Inbox rows.
+    pub fn inbox_item_count(&self) -> usize {
+        self.inbox_items.len()
+    }
+
+    /// Number of read rows, for the Read half of the Activity list.
+    pub fn read_notification_count(&self) -> usize {
+        self.inbox_items.iter().filter(|item| item.is_read).count()
     }
 
     /// Whether the inbox view is showing.
@@ -606,6 +620,10 @@ impl AppShell {
                     self.upsert_story(story);
                 }
             }
+            CoreEvent::InboxLoaded { items, unread } => {
+                self.inbox_items = items;
+                self.inbox_unread = unread;
+            }
             CoreEvent::SyncStateChanged { syncing, .. } => {
                 self.syncing = syncing;
             }
@@ -747,7 +765,7 @@ impl AppShell {
         cx.notify();
     }
 
-    /// Records a notification for the inbox and shows it as a toast too.
+    /// Records a notice for the System side of the Inbox and shows it as a toast.
     fn push_notification(&mut self, level: ToastLevel, message: String) {
         let (title, body) = split_notification(&message);
         self.record_notification(level, title, body);
@@ -755,7 +773,7 @@ impl AppShell {
         self.status = Some((level, message));
     }
 
-    /// Adds an inbox entry without a toast; used for events that already have
+    /// Adds a System entry without a toast; used for events that already have
     /// their own UI (sign-in) or repeat too often to interrupt.
     fn record_notification(&mut self, level: ToastLevel, title: String, body: String) {
         let id = self.next_notification_id;
@@ -768,60 +786,83 @@ impl AppShell {
                 title,
                 body,
                 at: Local::now(),
-                read: self.show_inbox,
-                archived: false,
             },
         );
+        // The System side is a session log, not a queue: keep it bounded.
         self.notifications.truncate(200);
-        if !self.show_inbox {
-            self.unread_notifications = self.unread_notifications.saturating_add(1);
-        }
     }
 
-    fn mark_notification_read(&mut self, id: u64, cx: &mut Context<Self>) {
-        if let Some(entry) = self.notifications.iter_mut().find(|entry| entry.id == id)
-            && !entry.read
-        {
-            entry.read = true;
-            self.unread_notifications = self.unread_notifications.saturating_sub(1);
-        }
-        cx.notify();
-    }
-
-    fn toggle_notification_archived(&mut self, id: u64, cx: &mut Context<Self>) {
-        if let Some(entry) = self.notifications.iter_mut().find(|entry| entry.id == id) {
-            entry.archived = !entry.archived;
-            entry.read = true;
-        }
-        cx.notify();
-    }
-
-    /// Archives every activity entry (used by the inbox footer and by tests).
-    #[doc(hidden)]
-    pub fn archive_all_notifications(&mut self, cx: &mut Context<Self>) {
-        for entry in &mut self.notifications {
-            entry.archived = true;
-            entry.read = true;
-        }
-        self.unread_notifications = 0;
-        cx.notify();
-    }
-
-    /// Opens the inbox (used by the sidebar and by tests).
+    /// Opens the Inbox on Asana's Activity list and refreshes it.
     #[doc(hidden)]
     pub fn select_inbox(&mut self, cx: &mut Context<Self>) {
         self.show_inbox = true;
-        self.inbox_tab = InboxTab::Activity;
-        self.unread_notifications = 0;
-        for entry in &mut self.notifications {
-            entry.read = true;
+        self.inbox_source = InboxSource::Activity;
+        self.send(CoreCommand::RefreshInbox);
+        cx.notify();
+    }
+
+    /// Marks one Activity row read (UI tests drive this).
+    #[doc(hidden)]
+    pub fn mark_item_read(&mut self, gid: &str, cx: &mut Context<Self>) {
+        self.mark_inbox_item_read(gid.to_string(), cx);
+    }
+
+    /// Marks the whole Activity list read (UI tests drive this).
+    #[doc(hidden)]
+    pub fn mark_all_read(&mut self, cx: &mut Context<Self>) {
+        self.mark_all_inbox_read(cx);
+    }
+
+    /// Opens the Inbox on the System side (UI tests only).
+    #[doc(hidden)]
+    pub fn select_system_inbox(&mut self, cx: &mut Context<Self>) {
+        self.show_inbox = true;
+        self.select_inbox_source(InboxSource::System, cx);
+    }
+
+    /// Switches between Asana's Inbox and the app's own notices.
+    fn select_inbox_source(&mut self, source: InboxSource, cx: &mut Context<Self>) {
+        self.inbox_source = source;
+        if source == InboxSource::Activity {
+            self.send(CoreCommand::RefreshInbox);
         }
+        cx.notify();
+    }
+
+    fn select_inbox_filter(&mut self, filter: InboxFilter, cx: &mut Context<Self>) {
+        self.inbox_filter = filter;
+        cx.notify();
+    }
+
+    /// Marks one server notification read, optimistically and then via the core.
+    fn mark_inbox_item_read(&mut self, gid: String, cx: &mut Context<Self>) {
+        let Some(item) = self.inbox_items.iter_mut().find(|item| item.gid == gid) else {
+            return;
+        };
+        if item.is_read {
+            return;
+        }
+        item.is_read = true;
+        self.inbox_unread = self.inbox_unread.saturating_sub(1);
+        self.send(CoreCommand::MarkNotificationsRead { gids: vec![gid] });
+        cx.notify();
+    }
+
+    /// Marks the whole Activity list read, optimistically and then via the core.
+    fn mark_all_inbox_read(&mut self, cx: &mut Context<Self>) {
+        if self.inbox_unread == 0 {
+            return;
+        }
+        for item in &mut self.inbox_items {
+            item.is_read = true;
+        }
+        self.inbox_unread = 0;
+        self.send(CoreCommand::MarkAllNotificationsRead);
         cx.notify();
     }
 
     fn clear_notifications(&mut self, cx: &mut Context<Self>) {
         self.notifications.clear();
-        self.unread_notifications = 0;
         cx.notify();
     }
 
@@ -1772,7 +1813,7 @@ impl AppShell {
             cx.theme().success
         };
 
-        let unread = self.unread_notifications;
+        let unread = self.inbox_unread;
 
         let projects: Vec<SidebarMenuItem> = self
             .projects
@@ -2282,24 +2323,30 @@ impl AppShell {
         let success = cx.theme().success;
         let avatar_bg = cx.theme().secondary;
 
-        let activity: Vec<NotificationEntry> = self
-            .notifications
-            .iter()
-            .filter(|entry| !entry.archived)
-            .cloned()
-            .collect();
-        let archived: Vec<NotificationEntry> = self
-            .notifications
-            .iter()
-            .filter(|entry| entry.archived)
-            .cloned()
-            .collect();
-        let activity_count = activity.len();
-        let archived_count = archived.len();
-        let unread = self.unread_notifications;
-        let showing = match self.inbox_tab {
-            InboxTab::Activity => activity,
-            InboxTab::Archive => archived,
+        let activity_total = self.inbox_items.len();
+        let unread = self.inbox_items.iter().filter(|item| !item.is_read).count();
+        let read = activity_total.saturating_sub(unread);
+        let system_total = self.notifications.len();
+        let showing_activity = self.inbox_source == InboxSource::Activity;
+
+        let action = if showing_activity {
+            (unread > 0).then(|| {
+                Button::new("mark-all-read")
+                    .icon(IconName::CheckCheck)
+                    .label("Mark all read")
+                    .compact()
+                    .on_click(cx.listener(|this, _, _, cx| this.mark_all_inbox_read(cx)))
+                    .into_any_element()
+            })
+        } else {
+            (system_total > 0).then(|| {
+                Button::new("clear-inbox")
+                    .icon(IconName::Trash)
+                    .label("Clear all")
+                    .compact()
+                    .on_click(cx.listener(|this, _, _, cx| this.clear_notifications(cx)))
+                    .into_any_element()
+            })
         };
 
         let header = h_flex()
@@ -2314,32 +2361,49 @@ impl AppShell {
                     .font_weight(FontWeight::SEMIBOLD),
             )
             .child(div().flex_1())
-            .child(
-                Button::new("clear-inbox")
-                    .icon(IconName::Trash)
-                    .label("Clear all")
-                    .compact()
-                    .on_click(cx.listener(|this, _, _, cx| this.clear_notifications(cx))),
-            );
+            .children(action);
 
-        let mut tabs = h_flex().px_6().pb_2().gap_1().items_center();
+        // Source: Asana's server-side Inbox, or the app's own session notices.
+        let mut sources = h_flex().px_6().pb_2().gap_1().items_center();
         for (target, label, count) in [
-            (InboxTab::Activity, "Activity", activity_count),
-            (InboxTab::Archive, "Archive", archived_count),
+            (InboxSource::Activity, "Activity", activity_total),
+            (InboxSource::System, "System", system_total),
         ] {
-            let mut button = Button::new(ElementId::Name(format!("inbox-tab-{label}").into()))
+            let mut button = Button::new(ElementId::Name(format!("inbox-source-{label}").into()))
                 .label(format!("{label} {count}"))
                 .compact();
-            button = if self.inbox_tab == target {
+            button = if self.inbox_source == target {
                 button.primary()
             } else {
                 button.ghost()
             };
-            tabs = tabs.child(button.on_click(cx.listener(move |this, _, _, cx| {
-                this.inbox_tab = target;
-                cx.notify();
+            sources = sources.child(button.on_click(cx.listener(move |this, _, _, cx| {
+                this.select_inbox_source(target, cx);
             })));
         }
+
+        // The Notifications API has no archive, so read state is the only split.
+        let filters = showing_activity.then(|| {
+            let mut filters = h_flex().px_6().pb_2().gap_1().items_center();
+            for (target, label, count) in [
+                (InboxFilter::Inbox, "Inbox", unread),
+                (InboxFilter::Read, "Read", read),
+            ] {
+                let mut button =
+                    Button::new(ElementId::Name(format!("inbox-filter-{label}").into()))
+                        .label(format!("{label} {count}"))
+                        .compact();
+                button = if self.inbox_filter == target {
+                    button.primary()
+                } else {
+                    button.ghost()
+                };
+                filters = filters.child(button.on_click(cx.listener(move |this, _, _, cx| {
+                    this.select_inbox_filter(target, cx);
+                })));
+            }
+            filters.into_any_element()
+        });
 
         let toolbar = h_flex()
             .px_6()
@@ -2357,67 +2421,71 @@ impl AppShell {
             .child(Label::new("Sort: Newest").text_xs().text_color(muted))
             .child(div().flex_1())
             .child(
-                Label::new(format!("{unread} unread"))
-                    .text_xs()
-                    .text_color(muted),
+                Label::new(if showing_activity {
+                    format!("{unread} unread")
+                } else {
+                    format!("{system_total} notices")
+                })
+                .text_xs()
+                .text_color(muted),
             );
 
         let today = Local::now().date_naive();
         let mut rows: Vec<AnyElement> = Vec::new();
         let mut last_date: Option<NaiveDate> = None;
-        for entry in &showing {
-            let date = entry.at.date_naive();
-            if last_date != Some(date) {
-                rows.push(
-                    h_flex()
-                        .w_full()
-                        .pt_4()
-                        .pb_2()
-                        .gap_2()
-                        .items_center()
-                        .child(
-                            Label::new(day_label(date, today))
-                                .id(ElementId::Name(format!("inbox-day-{date}").into()))
-                                .text_sm()
-                                .font_weight(FontWeight::SEMIBOLD),
-                        )
-                        .into_any_element(),
-                );
-                last_date = Some(date);
+
+        if showing_activity {
+            let listed: Vec<InboxItem> = self
+                .inbox_items
+                .iter()
+                .filter(|item| match self.inbox_filter {
+                    InboxFilter::Inbox => !item.is_read,
+                    InboxFilter::Read => item.is_read,
+                })
+                .cloned()
+                .collect();
+            for item in listed {
+                if let Some(created) = item_created_at(&item) {
+                    let date = created.date_naive();
+                    if last_date != Some(date) {
+                        rows.push(day_heading(date, today));
+                        last_date = Some(date);
+                    }
+                }
+                rows.push(self.render_inbox_row(&item, muted, primary, avatar_bg, cx));
             }
-            rows.push(self.render_notification_row(
-                entry, muted, primary, danger, warning, success, avatar_bg, cx,
-            ));
+            if rows.is_empty() {
+                let text = match self.inbox_filter {
+                    InboxFilter::Inbox => "You are all caught up",
+                    InboxFilter::Read => "Nothing read yet",
+                };
+                rows.push(empty_state(IconName::Inbox, text, cx));
+            }
+        } else {
+            for entry in self.notifications.clone() {
+                let date = entry.at.date_naive();
+                if last_date != Some(date) {
+                    rows.push(day_heading(date, today));
+                    last_date = Some(date);
+                }
+                rows.push(render_system_row(
+                    &entry, muted, danger, warning, success, avatar_bg,
+                ));
+            }
+            if rows.is_empty() {
+                rows.push(empty_state(
+                    IconName::Inbox,
+                    "No notices from this session",
+                    cx,
+                ));
+            }
         }
-
-        if rows.is_empty() {
-            let text = match self.inbox_tab {
-                InboxTab::Activity => "You are all caught up",
-                InboxTab::Archive => "Nothing archived yet",
-            };
-            rows.push(empty_state(IconName::Inbox, text, cx));
-        }
-
-        let footer = (self.inbox_tab == InboxTab::Activity && activity_count > 0).then(|| {
-            h_flex()
-                .px_6()
-                .py_2()
-                .border_t_1()
-                .border_color(border)
-                .child(
-                    Button::new("archive-all")
-                        .link()
-                        .label("Archive all notifications")
-                        .compact()
-                        .on_click(cx.listener(|this, _, _, cx| this.archive_all_notifications(cx))),
-                )
-                .into_any_element()
-        });
 
         v_flex()
             .size_full()
             .child(header)
-            .child(tabs)
+            .child(sources)
+            .children(filters)
             .child(toolbar)
             .child(
                 div().flex_1().overflow_y_scrollbar().child(
@@ -2431,115 +2499,96 @@ impl AppShell {
                     ),
                 ),
             )
-            .children(footer)
             .into_any_element()
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn render_notification_row(
+    fn render_inbox_row(
         &mut self,
-        entry: &NotificationEntry,
+        item: &InboxItem,
         muted: Hsla,
         primary: Hsla,
-        danger: Hsla,
-        warning: Hsla,
-        success: Hsla,
         avatar_bg: Hsla,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let color = match entry.level {
-            ToastLevel::Info => muted,
-            ToastLevel::Success => success,
-            ToastLevel::Warning => warning,
-            ToastLevel::Error => danger,
-        };
-        let id = entry.id;
-        let archived = entry.archived;
-        let unread = !entry.read && !entry.archived;
-        let has_body = !entry.body.trim().is_empty() && entry.body != entry.title;
+        let gid = item.gid.clone();
+        let unread = !item.is_read;
+        let actor = item
+            .actor_name
+            .clone()
+            .unwrap_or_else(|| "asana-rs".to_string());
+        let headline = inbox_headline(item);
+        let body = inbox_body(item);
+        let stamp = item_created_at(item).map(stamp_label);
+        let icon = inbox_icon(item.subtype.as_deref());
 
-        let mut row = h_flex()
-            .id(ElementId::Name(format!("notification-{id}").into()))
+        h_flex()
+            .id(ElementId::Name(format!("inbox-item-{gid}").into()))
             .w_full()
             .items_start()
             .gap_3()
             .px_2()
             .py_3()
-            .rounded_md();
-        row = row.on_click(cx.listener(move |this, _, _, cx| {
-            this.mark_notification_read(id, cx);
-        }));
-
-        row.child(
-            Icon::new(level_icon(entry.level))
-                .w(px(16.))
-                .h(px(16.))
-                .text_color(color)
-                .mt_1(),
-        )
-        .child(
-            v_flex()
-                .flex_1()
-                .min_w(px(0.))
-                .gap_1()
-                .child(
-                    h_flex()
-                        .gap_2()
-                        .items_center()
-                        .child(
-                            Label::new(entry.title.clone())
-                                .text_sm()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .flex_1()
-                                .truncate(),
-                        )
-                        .children(unread.then(|| {
-                            div()
-                                .w(px(8.))
-                                .h(px(8.))
-                                .rounded_full()
-                                .bg(primary)
-                                .into_any_element()
-                        })),
-                )
-                .child(
-                    h_flex()
-                        .gap_2()
-                        .items_center()
-                        .child(avatar("asana-rs", 20., avatar_bg, muted))
-                        .child(
-                            Label::new("asana-rs")
-                                .text_xs()
-                                .font_weight(FontWeight::MEDIUM),
-                        )
-                        .child(
-                            Label::new(stamp_label(entry.at))
-                                .text_xs()
-                                .text_color(muted),
-                        ),
-                )
-                .children(has_body.then(|| {
-                    Label::new(entry.body.clone())
-                        .text_sm()
-                        .text_color(muted)
-                        .into_any_element()
-                })),
-        )
-        .child(
-            Button::new(ElementId::Name(format!("archive-{id}").into()))
-                .icon(if archived {
-                    IconName::ArchiveRestore
-                } else {
-                    IconName::Archive
-                })
-                .compact()
-                .ghost()
-                .tooltip(if archived { "Restore" } else { "Archive" })
-                .on_click(
-                    cx.listener(move |this, _, _, cx| this.toggle_notification_archived(id, cx)),
-                ),
-        )
-        .into_any_element()
+            .rounded_md()
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.mark_inbox_item_read(gid.clone(), cx);
+            }))
+            .child(
+                Icon::new(icon)
+                    .w(px(16.))
+                    .h(px(16.))
+                    .text_color(muted)
+                    .mt_1(),
+            )
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .gap_1()
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .items_center()
+                            .child(
+                                Label::new(headline)
+                                    .text_sm()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .flex_1()
+                                    .truncate(),
+                            )
+                            .children(unread.then(|| {
+                                div()
+                                    .w(px(8.))
+                                    .h(px(8.))
+                                    .rounded_full()
+                                    .bg(primary)
+                                    .into_any_element()
+                            })),
+                    )
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .items_center()
+                            .child(avatar(&actor, 20., avatar_bg, muted))
+                            .child(
+                                Label::new(actor.clone())
+                                    .text_xs()
+                                    .font_weight(FontWeight::MEDIUM),
+                            )
+                            .children(stamp.map(|stamp| {
+                                Label::new(stamp)
+                                    .text_xs()
+                                    .text_color(muted)
+                                    .into_any_element()
+                            })),
+                    )
+                    .children(body.map(|body| {
+                        Label::new(body)
+                            .text_sm()
+                            .text_color(muted)
+                            .into_any_element()
+                    })),
+            )
+            .into_any_element()
     }
 
     fn render_main(&mut self, layout: &Layout, cx: &mut Context<Self>) -> AnyElement {
@@ -2825,6 +2874,164 @@ fn stamp_label(at: DateTime<Local>) -> String {
         at.minute(),
         if is_pm { "pm" } else { "am" }
     )
+}
+
+/// One app-local notice. The System side is a log: nothing to mark, nothing to
+/// archive, just the session's messages.
+fn render_system_row(
+    entry: &NotificationEntry,
+    muted: Hsla,
+    danger: Hsla,
+    warning: Hsla,
+    success: Hsla,
+    avatar_bg: Hsla,
+) -> AnyElement {
+    let color = match entry.level {
+        ToastLevel::Info => muted,
+        ToastLevel::Success => success,
+        ToastLevel::Warning => warning,
+        ToastLevel::Error => danger,
+    };
+    let id = entry.id;
+    let has_body = !entry.body.trim().is_empty() && entry.body != entry.title;
+
+    h_flex()
+        .id(ElementId::Name(format!("notification-{id}").into()))
+        .w_full()
+        .items_start()
+        .gap_3()
+        .px_2()
+        .py_3()
+        .rounded_md()
+        .child(
+            Icon::new(level_icon(entry.level))
+                .w(px(16.))
+                .h(px(16.))
+                .text_color(color)
+                .mt_1(),
+        )
+        .child(
+            v_flex()
+                .flex_1()
+                .min_w(px(0.))
+                .gap_1()
+                .child(
+                    Label::new(entry.title.clone())
+                        .text_sm()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .flex_1()
+                        .truncate(),
+                )
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .items_center()
+                        .child(avatar("asana-rs", 20., avatar_bg, muted))
+                        .child(
+                            Label::new("asana-rs")
+                                .text_xs()
+                                .font_weight(FontWeight::MEDIUM),
+                        )
+                        .child(
+                            Label::new(stamp_label(entry.at))
+                                .text_xs()
+                                .text_color(muted),
+                        ),
+                )
+                .children(has_body.then(|| {
+                    Label::new(entry.body.clone())
+                        .text_sm()
+                        .text_color(muted)
+                        .into_any_element()
+                })),
+        )
+        .into_any_element()
+}
+
+/// Parses a notification timestamp into local time.
+fn item_created_at(item: &InboxItem) -> Option<DateTime<Local>> {
+    let raw = item.created_at.as_deref()?;
+    DateTime::parse_from_rfc3339(raw)
+        .ok()
+        .map(|instant| instant.with_timezone(&Local))
+}
+
+/// A day separator for the grouped inbox.
+fn day_heading(date: NaiveDate, today: NaiveDate) -> AnyElement {
+    h_flex()
+        .w_full()
+        .pt_4()
+        .pb_2()
+        .gap_2()
+        .items_center()
+        .child(
+            Label::new(day_label(date, today))
+                .id(ElementId::Name(format!("inbox-day-{date}").into()))
+                .text_sm()
+                .font_weight(FontWeight::SEMIBOLD),
+        )
+        .into_any_element()
+}
+
+/// The action a notification subtype represents, phrased without its subject.
+fn inbox_action(subtype: Option<&str>) -> &'static str {
+    match subtype {
+        Some("comment_added") => "commented",
+        Some("assigned") => "assigned a task to you",
+        Some("added_to_project") => "added work to a project",
+        Some("added_to_portfolio") => "added work to a portfolio",
+        Some("completed") => "completed a task",
+        Some("due_date_changed") => "changed a due date",
+        Some("collaborator_added") => "added you as a collaborator",
+        Some("custom_field_changed") => "changed a custom field",
+        Some("status_update") => "posted a status update",
+        Some("access_request") => "requested access",
+        Some("mention") | Some("comment_mention") => "mentioned you",
+        _ => "sent an update",
+    }
+}
+
+fn inbox_headline(item: &InboxItem) -> String {
+    let actor = item
+        .actor_name
+        .clone()
+        .unwrap_or_else(|| "Asana".to_string());
+    format!("{actor} {}", inbox_action(item.subtype.as_deref()))
+}
+
+/// The subject line: the task or project, then the story text when Asana sent it.
+fn inbox_body(item: &InboxItem) -> Option<String> {
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(subject) = item.subject_name.as_deref().filter(|name| !name.is_empty()) {
+        parts.push(subject.to_string());
+    }
+    if let Some(text) = item
+        .story_text
+        .as_deref()
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+    {
+        parts.push(text.to_string());
+    }
+    if parts.is_empty() {
+        None
+    } else {
+        Some(parts.join(" - "))
+    }
+}
+
+fn inbox_icon(subtype: Option<&str>) -> IconName {
+    match subtype {
+        Some("comment_added") => IconName::MessageSquare,
+        Some("assigned") => IconName::UserPlus,
+        Some("completed") => IconName::CircleCheckBig,
+        Some("due_date_changed") => IconName::CalendarDays,
+        Some("added_to_project") | Some("added_to_portfolio") => IconName::FolderPlus,
+        Some("custom_field_changed") => IconName::Settings,
+        Some("status_update") => IconName::Megaphone,
+        Some("access_request") => IconName::Lock,
+        _ => IconName::Bell,
+    }
 }
 
 fn level_icon(level: ToastLevel) -> IconName {

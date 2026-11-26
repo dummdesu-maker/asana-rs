@@ -40,7 +40,7 @@ fn migration_is_idempotent_and_versioned() {
         .connection()
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .expect("version");
-    assert_eq!(version, 2);
+    assert_eq!(version, 3);
 
     let index: i64 = db
         .connection()
@@ -52,6 +52,17 @@ fn migration_is_idempotent_and_versioned() {
         )
         .expect("index lookup");
     assert_eq!(index, 1, "migration 2 adds the pending-row index");
+
+    let inbox: i64 = db
+        .connection()
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table'
+             AND name = 'notifications'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("inbox table lookup");
+    assert_eq!(inbox, 1, "migration 3 adds the inbox table");
 }
 
 #[test]
@@ -455,4 +466,62 @@ fn poll_jitter_stays_within_ten_percent() {
         assert!(jittered < base.mul_f64(1.11), "too long: {jittered:?}");
     }
     assert_eq!(jittered_interval(Duration::ZERO, 7), Duration::ZERO);
+}
+
+fn notification(value: serde_json::Value) -> asana_api::Notification {
+    serde_json::from_value(value).expect("notification fixture")
+}
+
+/// The Inbox cache keeps the fields the shell renders, newest first, and tracks
+/// read state independently of the network.
+#[test]
+fn inbox_round_trips_and_tracks_read_state() {
+    let mut db = Db::open_in_memory().expect("db");
+    db.replace_notifications(
+        "w1",
+        &[
+            notification(json!({
+                "gid": "n2",
+                "created_at": "2026-11-25T10:00:00.000Z",
+                "is_read": false,
+                "story_resource_subtype": "comment_added",
+                "created_by": { "gid": "u2", "name": "Marco" },
+                "work_objects": [{ "gid": "t1", "resource_type": "task", "name": "Ship it" }],
+                "story": { "gid": "st1", "text": "looks good" }
+            })),
+            notification(json!({
+                "gid": "n1",
+                "created_at": "2026-11-24T09:00:00.000Z",
+                "is_read": true,
+                "story_resource_subtype": "assigned",
+                "created_by": { "gid": "u3", "name": "Ada" },
+                "work_objects": [{ "gid": "t2", "resource_type": "task", "name": "Older" }]
+            })),
+        ],
+    )
+    .expect("replace");
+
+    let items = db.notifications("w1").expect("inbox");
+    assert_eq!(items.len(), 2);
+    assert_eq!(items[0].gid, "n2", "newest first");
+    assert_eq!(items[0].actor_name.as_deref(), Some("Marco"));
+    assert_eq!(items[0].subtype.as_deref(), Some("comment_added"));
+    assert_eq!(items[0].subject_name.as_deref(), Some("Ship it"));
+    assert_eq!(items[0].subject_kind.as_deref(), Some("task"));
+    assert_eq!(items[0].story_text.as_deref(), Some("looks good"));
+    assert_eq!(
+        db.unread_notification_gids("w1").expect("unread"),
+        vec!["n2".to_string()]
+    );
+
+    db.set_notification_read("n2", true).expect("mark read");
+    assert!(
+        db.unread_notification_gids("w1")
+            .expect("unread")
+            .is_empty()
+    );
+
+    // A refresh replaces the workspace slice, so stale rows cannot linger.
+    db.replace_notifications("w1", &[]).expect("clear");
+    assert!(db.notifications("w1").expect("inbox").is_empty());
 }

@@ -109,6 +109,9 @@ pub struct Engine {
     /// Task whose drawer the UI has open, so mutations can carry a fresh
     /// `TaskDetail` back instead of leaving the drawer on stale values.
     selected_task: Option<String>,
+    /// Set when Asana refuses the Inbox because the token lacks
+    /// notifications:read, so the poll stops retrying and toasting every tick.
+    inbox_blocked: bool,
 }
 
 impl Engine {
@@ -134,6 +137,7 @@ impl Engine {
             echo: EchoRegistry::new(),
             last_synced_at: None,
             selected_task: None,
+            inbox_blocked: false,
         }
     }
 
@@ -257,6 +261,8 @@ impl Engine {
                     return;
                 }
                 self.client = None;
+                // A fresh token may carry the scopes the previous one lacked.
+                self.inbox_blocked = false;
                 self.bootstrap().await;
             }
             CoreCommand::SelectWorkspace { workspace_gid } => {
@@ -284,6 +290,7 @@ impl Engine {
             CoreCommand::RefreshView { view_id } => {
                 if view_id == self.view_id {
                     self.refresh_container().await;
+                    self.refresh_inbox().await;
                 }
             }
             CoreCommand::SetWindowFocused(focused) => {
@@ -292,6 +299,7 @@ impl Engine {
                 // has actually elapsed, so alt-tabbing cannot burn requests.
                 if focused && self.poll_is_due() {
                     self.poll_once().await;
+                    self.refresh_inbox().await;
                 }
             }
             CoreCommand::ToggleTaskComplete {
@@ -337,6 +345,12 @@ impl Engine {
                     .await
             }
             CoreCommand::AddComment { task_gid, text } => self.add_comment(task_gid, text).await,
+            CoreCommand::RefreshInbox => self.refresh_inbox().await,
+            CoreCommand::MarkNotificationsRead { gids } => self.mark_notifications_read(gids).await,
+            CoreCommand::MarkAllNotificationsRead => {
+                let gids = self.unread_notification_gids();
+                self.mark_notifications_read(gids).await
+            }
             CoreCommand::SaveViewMode(mode) => {
                 let value = match mode {
                     ViewMode::List => "list",
@@ -453,6 +467,7 @@ impl Engine {
         if self.container.is_some() {
             self.refresh_container().await;
         }
+        self.refresh_inbox().await;
     }
 
     fn emit_snapshot(&mut self) {
@@ -478,6 +493,8 @@ impl Engine {
             searchable_tasks: self.search_entries(),
             view_mode: self.view_mode(),
         });
+        // The cached Inbox makes the badge correct before the first refresh.
+        self.emit_inbox();
     }
 
     async fn refresh_workspace(&mut self, workspace_gid: &str) {
@@ -1202,6 +1219,116 @@ impl Engine {
         }
     }
 
+    // ----------------------------------------------------------------- inbox
+
+    fn unread_notification_gids(&self) -> Vec<String> {
+        self.workspace_gid
+            .as_ref()
+            .and_then(|workspace| self.db.unread_notification_gids(workspace).ok())
+            .unwrap_or_default()
+    }
+
+    /// Emits the cached Inbox, so the badge is right before the first refresh.
+    fn emit_inbox(&self) {
+        let Some(workspace) = self.workspace_gid.as_ref() else {
+            return;
+        };
+        let Ok(items) = self.db.notifications(workspace) else {
+            return;
+        };
+        let unread = items.iter().filter(|item| !item.is_read).count();
+        self.emit(CoreEvent::InboxLoaded { items, unread });
+    }
+
+    /// Fetches the server-side Inbox for the active workspace.
+    async fn refresh_inbox(&mut self) {
+        if self.inbox_blocked {
+            return;
+        }
+        let Some(workspace) = self.workspace_gid.clone() else {
+            return;
+        };
+        let client = match self.client().await {
+            Ok(client) => client,
+            Err(_) => return,
+        };
+        match client.notifications("me", &workspace).await {
+            Ok(items) => {
+                if let Err(err) = self.db.replace_notifications(&workspace, &items) {
+                    self.toast(ToastLevel::Error, format!("cache write failed: {err}"));
+                }
+                self.emit_inbox();
+            }
+            Err(ApiError::Forbidden { .. }) => {
+                // A token without notifications:read would fail on every tick.
+                self.inbox_blocked = true;
+                self.toast(
+                    ToastLevel::Warning,
+                    "the Inbox needs the notifications:read scope on this token",
+                );
+            }
+            Err(error) => self.handle_api_error(&error, "could not load the Inbox"),
+        }
+    }
+
+    /// Marks notifications read: cache first, then the server, with rollback.
+    async fn mark_notifications_read(&mut self, gids: Vec<String>) {
+        if gids.is_empty() {
+            return;
+        }
+        let Some(workspace) = self.workspace_gid.clone() else {
+            return;
+        };
+        for gid in &gids {
+            if let Err(err) = self.db.set_notification_read(gid, true) {
+                tracing::warn!(error = %err, "could not mark a notification read");
+            }
+        }
+        self.emit_inbox();
+
+        let client = match self.client().await {
+            Ok(client) => client,
+            Err(err) => {
+                self.revert_notifications_read(&gids);
+                self.toast(ToastLevel::Error, err.to_string());
+                return;
+            }
+        };
+
+        // The endpoint takes at most fifty gids per call.
+        for chunk in gids.chunks(50) {
+            match client
+                .mark_notifications("me", &workspace, chunk, true)
+                .await
+            {
+                Ok(result) => {
+                    if !result.failed_gids.is_empty() {
+                        self.toast(
+                            ToastLevel::Warning,
+                            format!(
+                                "{} notification(s) could not be marked read",
+                                result.failed_gids.len()
+                            ),
+                        );
+                        self.revert_notifications_read(&result.failed_gids);
+                    }
+                }
+                Err(error) => {
+                    self.revert_notifications_read(&gids);
+                    self.handle_api_error(&error, "could not mark the notification read");
+                    return;
+                }
+            }
+        }
+    }
+
+    fn revert_notifications_read(&mut self, gids: &[String]) {
+        for gid in gids {
+            let _ = self.db.set_notification_read(gid, false);
+        }
+        self.emit_inbox();
+    }
+
     // ------------------------------------------------------------------ sync
 
     async fn refresh_container(&mut self) {
@@ -1576,6 +1703,7 @@ pub fn spawn(config: EngineConfig, store: Arc<dyn TokenStore>) -> std::io::Resul
                         },
                         _ = tokio::time::sleep_until(next_poll) => {
                             engine.poll_once().await;
+                            engine.refresh_inbox().await;
                             entropy = entropy
                                 .wrapping_mul(6_364_136_223_846_793_005)
                                 .wrapping_add(1_442_695_040_888_963_407);

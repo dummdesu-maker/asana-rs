@@ -532,3 +532,112 @@ async fn a_429_waits_out_retry_after() {
         started.elapsed()
     );
 }
+
+/// The Inbox list: one page, the enum opt_fields the endpoint requires, and the
+/// fields the shell renders.
+#[tokio::test]
+async fn lists_the_users_inbox_notifications() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/users/me/notifications"))
+        .and(query_param("workspace", "w1"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": [{
+                "gid": "n1",
+                "created_at": "2026-11-25T10:00:00.000Z",
+                "is_read": false,
+                "story_resource_subtype": "comment_added",
+                "created_by": { "gid": "u2", "name": "Marco" },
+                "work_objects": [{ "gid": "t1", "resource_type": "task", "name": "Ship it" }],
+                "story": { "gid": "st1", "resource_subtype": "comment_added", "text": "looks good" }
+            }]
+        })))
+        .mount(&server)
+        .await;
+
+    let items = client(&server)
+        .notifications("me", "w1")
+        .await
+        .expect("inbox page");
+    assert_eq!(items.len(), 1);
+    let item = &items[0];
+    assert_eq!(item.gid, "n1");
+    assert!(!item.is_read);
+    assert_eq!(
+        item.story_resource_subtype.as_deref(),
+        Some("comment_added")
+    );
+    assert_eq!(
+        item.created_by
+            .as_ref()
+            .and_then(|actor| actor.name.as_deref()),
+        Some("Marco")
+    );
+    assert_eq!(
+        item.work_objects
+            .first()
+            .and_then(|work| work.name.as_deref()),
+        Some("Ship it")
+    );
+    assert_eq!(
+        item.story.as_ref().and_then(|story| story.text.as_deref()),
+        Some("looks good")
+    );
+
+    let requests = server.received_requests().await.expect("requests");
+    let fields = requests[0]
+        .url
+        .query_pairs()
+        .find(|(key, _)| key == "opt_fields")
+        .map(|(_, value)| value.to_string())
+        .expect("opt_fields");
+    assert!(
+        fields.contains("work_objects.name") && fields.contains("story_resource_subtype"),
+        "the enum opt_fields must be requested verbatim: {fields}"
+    );
+    assert!(
+        !fields.contains("story.text"),
+        "this endpoint rejects granular story fields: {fields}"
+    );
+}
+
+/// Marking read posts the documented envelope and surfaces failed gids.
+#[tokio::test]
+async fn marking_notifications_read_reports_failed_gids() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/users/me/notifications/markRead"))
+        .and(body_json(json!({
+            "data": { "workspace": "w1", "notification_gids": ["n1", "n2"] }
+        })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": { "failed_gids": ["n2"] }
+        })))
+        .mount(&server)
+        .await;
+
+    let result = client(&server)
+        .mark_notifications("me", "w1", &["n1".to_string(), "n2".to_string()], true)
+        .await
+        .expect("mark read");
+    assert_eq!(result.failed_gids, vec!["n2".to_string()]);
+}
+
+/// Unread is a different action, not a flag on the same route.
+#[tokio::test]
+async fn marking_notifications_unread_uses_mark_unread() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/users/me/notifications/markUnread"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": { "failed_gids": [] }
+        })))
+        .mount(&server)
+        .await;
+
+    let result = client(&server)
+        .mark_notifications("me", "w1", &["n1".to_string()], false)
+        .await
+        .expect("mark unread");
+    assert!(result.failed_gids.is_empty());
+}

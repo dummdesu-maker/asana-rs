@@ -259,13 +259,14 @@ pub async fn move_task_to_section(
 
 ## 4. `crates/asana-core`
 
-### 4.1 SQLite schema (v2)
+### 4.1 SQLite schema (v3)
 
 - One connection owned by the core thread.
 - Pragmas: `journal_mode=WAL`, `synchronous=NORMAL`, `busy_timeout=5000`,
   `foreign_keys=ON`.
-- Schema version through `PRAGMA user_version`; v1 creates the tables below and
-  v2 adds the partial index on pending rows.
+- Schema version through `PRAGMA user_version`; v1 creates the tables below, v2
+  adds the partial index on pending rows, and v3 adds the Inbox mirror of the
+  Notifications API.
 
 ~~~sql
 app_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)
@@ -290,6 +291,10 @@ task_memberships (task_gid TEXT NOT NULL, container_gid TEXT NOT NULL, section_g
 stories (gid TEXT PRIMARY KEY, task_gid TEXT NOT NULL, created_by_name TEXT, text TEXT,
          html_text TEXT, text_md TEXT, resource_subtype TEXT, created_at TEXT)
 sync_tokens (resource_gid TEXT PRIMARY KEY, token TEXT NOT NULL, updated_at INTEGER NOT NULL)
+notifications (gid TEXT PRIMARY KEY, workspace_gid TEXT NOT NULL, created_at TEXT,
+               is_read INTEGER NOT NULL DEFAULT 0, actor_name TEXT, subtype TEXT,
+               subject_gid TEXT, subject_kind TEXT, subject_name TEXT, story_text TEXT,
+               raw_json TEXT)
 ~~~
 
 Indexes:
@@ -302,6 +307,8 @@ CREATE INDEX idx_tasks_parent              ON tasks(parent_gid);
 CREATE INDEX idx_tasks_assignee_completed  ON tasks(assignee_gid, completed);
 CREATE INDEX idx_stories_task_created      ON stories(task_gid, created_at);
 CREATE INDEX idx_tasks_sync_pending        ON tasks(sync_pending) WHERE sync_pending = 1;
+CREATE INDEX idx_notifications_workspace_created
+                                           ON notifications(workspace_gid, created_at DESC);
 ~~~
 
 ### 4.2 Credentials
@@ -326,12 +333,13 @@ core. It contains the full command and event set shipped today:
 `CoreCommand`: `Init`, `SavePat`, `SelectWorkspace`, `SelectProject`,
 `SelectMyTasks`, `SelectTask`, `RefreshView`, `SetWindowFocused`,
 `ToggleTaskComplete`, `CreateTask`, `UpdateTask`, `MoveTaskToSection`,
-`AddComment`, `SaveViewMode`, `Shutdown`.
+`AddComment`, `RefreshInbox`, `MarkNotificationsRead`,
+`MarkAllNotificationsRead`, `SaveViewMode`, `Shutdown`.
 
 `CoreEvent`: `AuthRequired`, `AuthSucceeded`, `SnapshotLoaded`,
 `WorkspaceDataUpdated`, `ViewTasksLoaded`, `TaskDetailLoaded`,
 `TaskUpdated`, `TaskCreated`, `TempIdReplaced`, `TaskDeleted`,
-`StoryAdded`, `SyncStateChanged`, `Toast`.
+`StoryAdded`, `InboxLoaded`, `SyncStateChanged`, `Toast`.
 
 Delivery rules:
 
@@ -453,14 +461,24 @@ cannot post the same text again. It closes on Esc, the
 close button, and a mouse-down anywhere outside it; clicks inside the drawer,
 including its Select popups, leave it open.
 
-**Inbox.** Today it lists session-scoped notices produced by the core (sign-in,
-sync failures, rejected writes, connectivity): Activity and Archive tabs, date
-groups, level icons, headline plus body, unread dot, per-row archive, "Archive
-all" and "Clear all". Asana's public Notifications API returns the real Inbox
-(`GET /users/{gid}/notifications?workspace=…` with `markRead`/`markUnread`,
-scopes `notifications:read` and `notifications:write`), and the vendored OAS
-keeps those endpoints; binding the pane to it is **[DEFERRED]** (section 7), so
-teammate activity does not appear yet.
+**Inbox.** Two sources, one pane.
+
+- **Activity** is Asana's own Inbox, fetched with
+  `GET /users/{gid}/notifications?workspace=…` (scope `notifications:read`),
+  and mirrored into `notifications` keyed by workspace. Rows carry the actor, the
+  work object, the story text when Asana sends it, a subtype icon and an unread
+  dot; they are grouped by day, newest first. Because the API exposes no archive,
+  the split is `Inbox` (unread) and `Read`. Opening a row marks it read
+  optimistically and then through `markRead`, 50 gids per call; `Mark all read`
+  does the same for everything unread. A token without the scope is toasted once
+  and the poll stops retrying it.
+- **System** is the app's own session log: sign-in, sync failures, rejected
+  writes, connectivity. Level icons, headline plus body, timestamp, and
+  `Clear all`; nothing to mark or archive.
+
+The sidebar badge counts unread Activity rows, comes from the cache before the
+first refresh, and is refreshed after bootstrap, on every poll tick, on window
+refocus and whenever the pane is opened.
 
 **Command palette.** An in-memory index of cached tasks, ranked by the local
 scorer in `search.rs` (prefix and word-start weighted). `component::command` is
@@ -495,16 +513,17 @@ and view mode.
 ## 6. Acceptance gates
 
 These are the checks that must pass before a milestone is called done. They
-describe the current, runnable suite (68 tests: 20 transport, 16
-cache/optimistic/sync, 12 engine, 16 shell, 4 ranking), not an aspiration.
+describe the current, runnable suite (74 tests: 23 transport, 17
+cache/optimistic/sync, 14 engine, 16 shell, 4 ranking), not an aspiration.
 
 **Milestone 1 - transport.**
 
 - Wiremock coverage: envelope unwrapping, `limit=100`, `next_page.path`
   verbatim, 429 retry and its `Retry-After` delay, the initial 412 and an
   expired-token 412, `has_more`, 401 versus 403, POST not retried on 5xx,
-  `data` envelopes for `addProject` and `addTask`, PUT for task updates, and
-  `archived=false` on the project list.
+  `data` envelopes for `addProject` and `addTask`, PUT for task updates,
+  `archived=false` on the project list, the Inbox page with its enum
+  `opt_fields`, and `markRead` returning `failed_gids`.
 - `cargo fmt --check` and `clippy -D warnings` clean.
 
 **Milestone 2 - core.**
@@ -517,13 +536,16 @@ cache/optimistic/sync, 12 engine, 16 shell, 4 ranking), not an aspiration.
 - Echo suppression of our own write, story-event feed refresh, and one row per
   posted comment.
 - Subtask creation stays out of the project list, on the wire and in the cache.
+- The Inbox round-trips through the cache (newest first, read state, workspace
+  slice replaced) and loads from the API on bootstrap.
 
 **Milestone 3 - shell.**
 
 - `#[gpui_kit::test]` state tests: auth transitions, stale `view_id` drop,
-  stale container payload drop, drawer open and close rules, inbox, palette open
-  and Enter, an unlisted task never becoming a row, and a posted comment
-  rendering once.
+  stale container payload drop, drawer open and close rules, both Inbox sides
+  (server rows and the System log), marking one and all read, palette open and
+  Enter, an unlisted task never becoming a row, and a posted comment rendering
+  once.
 - The application builds with `cargo build -p asana-app`.
 - The benchmark procedure in 1.1 reports within the budgets on the reference
   machine.
@@ -555,9 +577,8 @@ current behaviour:
 - A `tokio::time::pause` variant of the 429 test: the real-clock test asserts the
   delay, but a paused clock cannot be used while an in-process HTTP exchange is
   pending without tripping reqwest's own timeout.
-- Binding the Inbox to the Notifications API: fetch by workspace, mark read and
-  unread, carry an unread badge, and map `story_resource_subtype` onto the local
-  category filter.
+- Category filters over `story_resource_subtype` inside the Activity list, and
+  an "unread only" toggle beyond the current Inbox/Read split.
 
 ---
 
@@ -577,13 +598,10 @@ current behaviour:
   delete, comment edit/delete, custom fields, portfolios, goals, webhooks.**
 - **Code generation** from the trimmed OAS; hand-written models are the v1
   contract.
-- **Server-side Inbox.** The Notifications API is public and the OAS keeps it
-  (`GET /users/{gid}/notifications`, `notifications/markRead`,
-  `notifications/markUnread`), but the shell still renders app-local notices.
-  What it returns: active, unarchived notifications for the authenticated user
-  only, newest first, with `story_resource_subtype`, `work_objects`, `story`,
-  `created_by`, `created_at` and `is_read`. What it does not: an archive
-  endpoint, or the browser-push preference matrix from the web settings.
+- **Inbox archive and browser-push preferences.** The Notifications API returns
+  active, unarchived notifications for the authenticated user and offers only
+  read/unread, so the Activity list splits on read state and the web app's
+  browser-notification preference matrix stays out of scope.
 
 ---
 
