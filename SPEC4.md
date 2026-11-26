@@ -496,7 +496,10 @@ including its Select popups, leave it open.
   Inbox: a read circle on the left (click toggles read and unread, which issues
   `markRead` or `markUnread` for that gid), a bold title taken from the work
   object, a meta line with the actor's coloured avatar, the action and the
-  timestamp, and the story text underneath. Rows are grouped under day rules
+  timestamp, and the story text underneath. When a notification carries no work
+  object, the title is the humanised `story_resource_subtype` ("Task created",
+  "Comment added", or the raw value with underscores turned into words) and the
+  meta line drops the action, so the actor is never printed twice. Rows are grouped under day rules
   ("Today", "Yesterday", then the date), newest first. Because the API exposes no
   archive, the split is `Inbox` (unread) and `Read`; `Mark all read` covers
   everything unread.
@@ -550,8 +553,9 @@ and view mode.
 ## 6. Acceptance gates
 
 These are the checks that must pass before a milestone is called done. They
-describe the current, runnable suite (83 tests: 24 transport, 18
-cache/optimistic/sync, 14 engine, 23 shell, 4 ranking), not an aspiration.
+describe the current, runnable suite (87 tests: 24 transport, 18
+cache/optimistic/sync, 14 engine, 23 shell, 8 app unit — 4 ranking and 4 Inbox
+labels), not an aspiration.
 
 **Milestone 1 - transport.**
 
@@ -584,7 +588,7 @@ cache/optimistic/sync, 14 engine, 23 shell, 4 ranking), not an aspiration.
   to unread and the load-error banner, palette open and Enter, an unlisted task
   never becoming a row, a posted comment rendering once, switching tasks without
   unmounting the drawer, the single view toggle, the Catppuccin Macchiato tokens,
-  and custom-field chips in both views.
+  and custom-field chips in both views; plus unit tests for the Inbox labels.
 - The application builds with `cargo build -p asana-app`.
 - The benchmark procedure in 1.1 reports within the budgets on the reference
   machine.

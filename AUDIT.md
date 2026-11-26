@@ -26,13 +26,13 @@ polish/docs.
 |---|---|---|
 | Format | `cargo fmt --check` | clean |
 | Lints | `cargo clippy --workspace --all-targets -- -D warnings` | clean |
-| Tests | `cargo test --workspace` | 83 passed, 0 failed |
+| Tests | `cargo test --workspace` | 87 passed, 0 failed |
 | Build | `cargo build -p asana-app` | clean |
 | CLI | `asana-rs --print-db-path` | resolves the cache path |
 | Docs | no citation of a deleted spec, no broken code span | clean |
 
-Suite split: 24 transport, 18 cache/optimistic/sync, 14 engine, 23 shell, 4
-ranking.
+Suite split: 24 transport, 18 cache/optimistic/sync, 14 engine, 23 shell, 8 app
+unit (4 ranking, 4 Inbox labels).
 
 ---
 
@@ -197,6 +197,15 @@ the user is caught up, and a non-scope failure is no longer toast-only. Board ch
 rows wrap and every chip is capped, so a card cannot overflow its column; the list
 row clips instead. Tests: the error banner, the read/unread toggle in both
 directions.
+
+A user report showed both lines of a row reading "Marco sent an update": those
+notifications carry no work object and no story text, so the title and the meta
+action were the same fallback. The title now falls back to the humanised subtype
+and the meta drops the action when there is no work object, and unknown subtypes
+are humanised from the raw value. Unit tests cover the no-subject case, an
+unknown subtype, a work-object title and a story text equal to the title. The core
+also logs the loaded count and first subtype at debug level, which is what makes
+"which events is this workspace sending" answerable from the log.
 
 ### Seventh pass — custom fields and colour
 

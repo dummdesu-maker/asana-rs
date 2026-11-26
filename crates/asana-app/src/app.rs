@@ -2842,13 +2842,16 @@ impl AppShell {
                             .items_center()
                             .child(avatar(&actor, 18.))
                             .child(
-                                Label::new(format!(
-                                    "{actor} {}",
-                                    inbox_action(item.subtype.as_deref())
-                                ))
-                                .text_xs()
-                                .font_weight(FontWeight::MEDIUM),
+                                Label::new(actor.clone())
+                                    .text_xs()
+                                    .font_weight(FontWeight::SEMIBOLD),
                             )
+                            .children(inbox_meta_action(item).map(|action| {
+                                Label::new(action)
+                                    .text_xs()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .into_any_element()
+                            }))
                             .children(stamp.map(|stamp| {
                                 Label::new(format!("· {stamp}"))
                                     .id(ElementId::Name(format!("inbox-stamp-{gid}").into()))
@@ -3271,29 +3274,69 @@ fn inbox_action(subtype: Option<&str>) -> &'static str {
     }
 }
 
-fn inbox_headline(item: &InboxItem) -> String {
-    let actor = item
-        .actor_name
-        .clone()
-        .unwrap_or_else(|| "Asana".to_string());
-    format!("{actor} {}", inbox_action(item.subtype.as_deref()))
+/// A human label for a story subtype, including ones the shell does not know.
+///
+/// The Inbox returns whichever subtype produced the notification, and new ones
+/// appear without notice; the raw value is readable enough once the underscores
+/// are words and the first letter is capitalised.
+fn inbox_subtype_label(subtype: Option<&str>) -> String {
+    let Some(raw) = subtype.map(str::trim).filter(|raw| !raw.is_empty()) else {
+        return "Notification".to_string();
+    };
+    let known = match raw {
+        "comment_added" => Some("Comment added"),
+        "assigned" => Some("Assigned"),
+        "added_to_project" => Some("Added to project"),
+        "added_to_portfolio" => Some("Added to portfolio"),
+        "completed" => Some("Completed"),
+        "due_date_changed" => Some("Due date changed"),
+        "collaborator_added" => Some("Added as collaborator"),
+        "custom_field_changed" => Some("Field changed"),
+        "status_update" => Some("Status update"),
+        "access_request" => Some("Access requested"),
+        "mention" | "comment_mention" => Some("Mentioned you"),
+        "task_created" => Some("Task created"),
+        "task_completed" => Some("Task completed"),
+        "task_assigned" => Some("Task assigned"),
+        _ => None,
+    };
+    if let Some(label) = known {
+        return label.to_string();
+    }
+    let mut words = raw.split('_').filter(|word| !word.is_empty());
+    let Some(first) = words.next() else {
+        return "Notification".to_string();
+    };
+    let mut label = String::new();
+    let mut chars = first.chars();
+    if let Some(head) = chars.next() {
+        label.extend(head.to_uppercase());
+        label.push_str(chars.as_str());
+    }
+    for word in words {
+        label.push(' ');
+        label.push_str(word);
+    }
+    label
 }
 
-/// The bold line of an Activity row: the work the notification is about, falling
-/// back to the story text and finally to the action phrase.
+/// The bold line of an Activity row: the work object, else what happened.
 fn inbox_title(item: &InboxItem) -> String {
     item.subject_name
         .clone()
         .filter(|name| !name.trim().is_empty())
-        .or_else(|| {
-            item.story_text
-                .clone()
-                .filter(|text| !text.trim().is_empty())
-        })
-        .unwrap_or_else(|| inbox_headline(item))
+        .unwrap_or_else(|| inbox_subtype_label(item.subtype.as_deref()))
 }
 
-/// The line under the actor: the story text, unless it is already the title.
+/// The action phrase for the meta line, only when the title is a work object;
+/// without one the subtype already says what happened.
+fn inbox_meta_action(item: &InboxItem) -> Option<&'static str> {
+    item.subject_name
+        .as_deref()
+        .filter(|name| !name.trim().is_empty())
+        .map(|_| inbox_action(item.subtype.as_deref()))
+}
+
 fn inbox_body(item: &InboxItem) -> Option<String> {
     let text = item
         .story_text
@@ -3529,4 +3572,64 @@ fn current_rss_mib() -> Option<f64> {
     system.refresh_processes(sysinfo::ProcessesToUpdate::Some(&[pid]));
     let process = system.process(pid)?;
     Some(process.memory() as f64 / (1024.0 * 1024.0))
+}
+
+#[cfg(test)]
+mod tests {
+    // Explicit imports: the crate glob would bring GPUI's test macro in and
+    // shadow Rust's test attribute.
+    use super::{InboxItem, inbox_body, inbox_meta_action, inbox_subtype_label, inbox_title};
+
+    fn item(subject: Option<&str>, subtype: Option<&str>, story: Option<&str>) -> InboxItem {
+        InboxItem {
+            gid: "n1".to_string(),
+            created_at: Some("2026-11-25T10:00:00.000Z".to_string()),
+            is_read: false,
+            actor_name: Some("Marco".to_string()),
+            subtype: subtype.map(str::to_string),
+            subject_gid: subject.map(|_| "t1".to_string()),
+            subject_kind: subject.map(|_| "task".to_string()),
+            subject_name: subject.map(str::to_string),
+            story_text: story.map(str::to_string),
+        }
+    }
+
+    /// The reported bug: with no work object, the title and the meta line both
+    /// printed the same fallback phrase.
+    #[test]
+    fn a_notification_without_a_subject_names_its_subtype_once() {
+        let item = item(None, Some("task_created"), None);
+        assert_eq!(inbox_title(&item), "Task created");
+        assert_eq!(
+            inbox_meta_action(&item),
+            None,
+            "the subtype is the title, so the meta line only carries the actor"
+        );
+        assert_eq!(inbox_body(&item), None);
+    }
+
+    #[test]
+    fn an_unknown_subtype_is_humanised() {
+        assert_eq!(
+            inbox_subtype_label(Some("some_new_event")),
+            "Some new event"
+        );
+        assert_eq!(inbox_subtype_label(Some("")), "Notification");
+        assert_eq!(inbox_subtype_label(None), "Notification");
+    }
+
+    #[test]
+    fn a_work_object_is_the_title_and_the_action_is_the_meta() {
+        let item = item(Some("Ship it"), Some("comment_added"), Some("looks good"));
+        assert_eq!(inbox_title(&item), "Ship it");
+        assert_eq!(inbox_meta_action(&item), Some("commented"));
+        assert_eq!(inbox_body(&item).as_deref(), Some("looks good"));
+    }
+
+    #[test]
+    fn a_story_text_equal_to_the_title_is_not_repeated() {
+        let item = item(None, Some("comment_added"), Some("Comment added"));
+        assert_eq!(inbox_title(&item), "Comment added");
+        assert_eq!(inbox_body(&item), None);
+    }
 }

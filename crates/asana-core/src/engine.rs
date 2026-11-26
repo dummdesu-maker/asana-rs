@@ -1266,6 +1266,14 @@ impl Engine {
         match client.notifications("me", &workspace).await {
             Ok(items) => {
                 self.inbox_error = None;
+                tracing::debug!(
+                    count = items.len(),
+                    first_subtype = items
+                        .first()
+                        .and_then(|item| item.story_resource_subtype.as_deref())
+                        .unwrap_or("-"),
+                    "inbox loaded"
+                );
                 if let Err(err) = self.db.replace_notifications(&workspace, &items) {
                     self.toast(ToastLevel::Error, format!("cache write failed: {err}"));
                 }
