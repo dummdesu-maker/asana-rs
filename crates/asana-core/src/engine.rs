@@ -1549,7 +1549,10 @@ impl Engine {
         };
         let previous = current.fields.clone();
         let mut next = previous.clone();
-        match next.iter_mut().find(|field| field.gid == field_gid) {
+        match next.iter_mut().find(|field| {
+            // Rows cached before field gids existed match by name.
+            field.gid == field_gid || (field.gid.is_empty() && field.name == definition.name)
+        }) {
             Some(field) => {
                 field.name = definition.name.clone();
                 field.value = display.0.clone();

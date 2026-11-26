@@ -26,12 +26,12 @@ polish/docs.
 |---|---|---|
 | Format | `cargo fmt --check` | clean |
 | Lints | `cargo clippy --workspace --all-targets -- -D warnings` | clean |
-| Tests | `cargo test --workspace` | 93 passed, 0 failed |
+| Tests | `cargo test --workspace` | 94 passed, 0 failed |
 | Build | `cargo build -p asana-app` | clean |
 | CLI | `asana-rs --print-db-path` | resolves the cache path |
 | Docs | no citation of a deleted spec, no broken code span | clean |
 
-Suite split: 26 transport, 18 cache/optimistic/sync, 15 engine, 26 shell, 8 app
+Suite split: 26 transport, 18 cache/optimistic/sync, 15 engine, 27 shell, 8 app
 unit (4 ranking, 4 Inbox labels).
 
 ---
@@ -186,6 +186,18 @@ copy-paste section banners are gone.
 The container kind is stored with its gid; a My Tasks section move is refused
 before mutating; event drops warn and the channel is roomier; the suite gains
 echo, expired-token, Retry-After, palette-Enter and view-mode coverage.
+
+### Twelfth pass — one field dropdown, a real drawer scroll
+
+The per-field Selects never appeared in practice: rows cached before field gids
+existed matched no definition, so the drawer showed read-only chips. Custom
+fields now share one dropdown, opened by clicking any chip in the drawer, the
+list or the board, anchored at the click with a backdrop that closes it; the
+match falls back to the field name and the optimistic write does the same, so a
+gid-less row updates instead of duplicating. The drawer's scroll box is
+absolutely sized inside the clipped pane, because a percentage-height flex child
+grew with its content and never scrolled. A row click that opened the dropdown
+no longer also opens the drawer. Test: the dropdown renders with options.
 
 ### Eleventh pass — density, movement, scrolling
 

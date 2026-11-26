@@ -1330,3 +1330,66 @@ fn moving_to_the_next_section_targets_it(cx: &mut TestAppContext) {
     }
     assert_eq!(target.as_deref(), Some("s2"));
 }
+
+/// A field with options opens a dropdown, which renders above the list.
+#[gpui_kit::test]
+fn a_field_opens_a_dropdown(cx: &mut TestAppContext) {
+    let (window, shell) = open_shell(cx, fake_core());
+
+    apply(
+        cx,
+        window,
+        &shell,
+        CoreEvent::CustomFieldsLoaded {
+            fields: vec![CustomFieldDefinition {
+                gid: "cf1".into(),
+                name: "Priority".into(),
+                kind: Some("enum".into()),
+                options: vec![
+                    FieldOption {
+                        gid: "o1".into(),
+                        name: "Low".into(),
+                        color: Some("green".into()),
+                    },
+                    FieldOption {
+                        gid: "o2".into(),
+                        name: "High".into(),
+                        color: Some("magenta".into()),
+                    },
+                ],
+            }],
+        },
+    );
+    let mut task = listed("t1", "First task", "s1");
+    task.fields = vec![FieldValue {
+        gid: "cf1".into(),
+        name: "Priority".into(),
+        value: "Low".into(),
+        color: Some("green".into()),
+    }];
+    apply(
+        cx,
+        window,
+        &shell,
+        CoreEvent::ViewTasksLoaded {
+            view_id: 1,
+            container_gid: "p1".into(),
+            sections: vec![SectionSummary {
+                gid: "s1".into(),
+                name: "To do".into(),
+                position: 0,
+            }],
+            tasks: vec![task],
+            from_cache: false,
+        },
+    );
+
+    shell.update(cx, |view, cx| view.open_field_dropdown("t1", "cf1", cx));
+    assert!(shell.update(cx, |view, _| view.field_dropdown_open()));
+
+    cx.update_window(window.into(), |_, window, cx| {
+        shell.update(cx, |_view, cx| cx.notify());
+        window.refresh();
+    })
+    .expect("render the dropdown");
+}

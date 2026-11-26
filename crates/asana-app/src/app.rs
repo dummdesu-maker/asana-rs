@@ -165,10 +165,8 @@ pub struct AppShell {
     inbox_error: Option<String>,
     /// The workspace's custom fields, with the options an edit can choose from.
     custom_fields: Vec<CustomFieldDefinition>,
-    /// One picker per enum field on the open task, keyed by field gid.
-    field_selects: Vec<(String, Entity<SelectState<SearchableVec<PickerItem>>>)>,
-    _field_subscriptions: Vec<Subscription>,
-    field_selects_for: Option<String>,
+    /// The open custom-field dropdown, and where the click landed.
+    field_menu: Option<FieldMenu>,
     show_inbox: bool,
     inbox_source: InboxSource,
     inbox_filter: InboxFilter,
@@ -283,9 +281,7 @@ impl AppShell {
             inbox_unread: 0,
             inbox_error: None,
             custom_fields: Vec::new(),
-            field_selects: Vec::new(),
-            _field_subscriptions: Vec::new(),
-            field_selects_for: None,
+            field_menu: None,
             show_inbox: false,
             inbox_source: InboxSource::Activity,
             inbox_filter: InboxFilter::Inbox,
@@ -646,9 +642,6 @@ impl AppShell {
             }
             CoreEvent::CustomFieldsLoaded { fields } => {
                 self.custom_fields = fields;
-                // Definitions decide which chips become pickers; rebuild on the
-                // next drawer render.
-                self.field_selects_for = None;
             }
             CoreEvent::InboxLoaded {
                 items,
@@ -1123,78 +1116,6 @@ impl AppShell {
             },
         ));
         self.section_select = Some(section_state);
-    }
-
-    /// Builds one picker per enum field on the open task.
-    ///
-    /// A field with options becomes a Select; one without stays a read-only chip.
-    fn rebuild_field_selects(
-        &mut self,
-        detail: &TaskDetail,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.field_selects.clear();
-        self._field_subscriptions.clear();
-        for field in &detail.fields {
-            let Some(definition) = self
-                .custom_fields
-                .iter()
-                .find(|definition| definition.gid == field.gid)
-            else {
-                continue;
-            };
-            if definition.options.is_empty() {
-                continue;
-            }
-            let items: Vec<PickerItem> = definition
-                .options
-                .iter()
-                .map(|option| PickerItem {
-                    value: option.gid.clone(),
-                    label: option.name.clone(),
-                })
-                .collect();
-            let state = cx.new(|cx| SelectState::new(SearchableVec::from(items), None, window, cx));
-            let field_gid = field.gid.clone();
-            let subscription = cx.subscribe(
-                &state,
-                move |this, _state, event: &SelectEvent<SearchableVec<PickerItem>>, cx| {
-                    let SelectEvent::Confirm(Some(value)) = event else {
-                        return;
-                    };
-                    let Some(task_gid) = this.selected_task.clone() else {
-                        return;
-                    };
-                    this.send(CoreCommand::SetCustomField {
-                        task_gid,
-                        field_gid: field_gid.clone(),
-                        values: vec![value.clone()],
-                    });
-                    cx.notify();
-                },
-            );
-            if let Some(row) = definition
-                .options
-                .iter()
-                .position(|option| option.name == field.value)
-            {
-                state.update(cx, |state, cx| {
-                    state.set_selected_index(
-                        Some(IndexPath {
-                            section: 0,
-                            row,
-                            column: 0,
-                        }),
-                        window,
-                        cx,
-                    );
-                });
-            }
-            self.field_selects.push((field.gid.clone(), state));
-            self._field_subscriptions.push(subscription);
-        }
-        self.field_selects_for = Some(detail.gid.clone());
     }
 
     /// Builds the due-date picker for the open task.
@@ -1854,12 +1775,8 @@ impl AppShell {
             )
             .into_any_element();
 
-        if self.field_selects_for.as_deref() != Some(detail.gid.as_str()) {
-            self.rebuild_field_selects(&detail, window, cx);
-        }
-
-        // Custom fields: a name column plus the chip, or a picker when the field
-        // has enum options to choose from.
+        // Custom fields: a name column plus the chip; clicking a chip with
+        // options opens the dropdown.
         let field_rows: Vec<AnyElement> = detail
             .fields
             .iter()
@@ -1881,23 +1798,11 @@ impl AppShell {
                                 .text_color(muted),
                         ),
                     )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(0.))
-                            .children(
-                                self.field_selects
-                                    .iter()
-                                    .find(|(gid, _)| gid == &field.gid)
-                                    .map(|(_, state)| {
-                                        div()
-                                            .cursor_pointer()
-                                            .child(Select::new(state).into_any_element())
-                                            .into_any_element()
-                                    }),
-                            )
-                            .child(field_chip(field, &detail.gid)),
-                    )
+                    .child(div().flex_1().min_w(px(0.)).child(self.field_chip_for(
+                        &detail.gid,
+                        field,
+                        cx,
+                    )))
                     .into_any_element()
             })
             .collect();
@@ -1926,14 +1831,20 @@ impl AppShell {
                 .min_h(px(0.))
                 .overflow_hidden()
                 .opacity(if self.syncing { 0.55 } else { 1.0 })
+                .relative()
                 .bg(popover)
                 .border_l_1()
                 .border_color(border)
                 .child(
                     v_flex()
                         .id(ElementId::Name("drawer-scroll".into()))
-                        .size_full()
-                        .min_h(px(0.))
+                        // A fixed box: a percentage height would grow with the
+                        // content and never scroll.
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .w_full()
+                        .h_full()
                         .gap_3()
                         .p_4()
                         .overflow_y_scrollbar()
@@ -2320,7 +2231,7 @@ impl AppShell {
             .fields
             .iter()
             .take(4)
-            .map(|field| field_chip(field, &task.gid).into_any_element())
+            .map(|field| self.field_chip_for(&task.gid, field, cx))
             .collect();
         let extra_fields = task.fields.len().saturating_sub(4);
         let selected = self.selected_task.as_deref() == Some(task.gid.as_str());
@@ -2366,7 +2277,13 @@ impl AppShell {
 
         row.on_click(cx.listener({
             let gid = task.gid.clone();
-            move |this, _, window, cx| this.open_task(gid.clone(), window, cx)
+            move |this, _, window, cx| {
+                // The chip's mouse-down already opened the field dropdown.
+                if this.field_menu.is_some() {
+                    return;
+                }
+                this.open_task(gid.clone(), window, cx);
+            }
         }))
         .child(
             checkbox(ElementId::Name(format!("check-{}", task.gid).into()))
@@ -2458,6 +2375,129 @@ impl AppShell {
         cx.notify();
     }
 
+    /// The chip for a custom field: clickable when the field has options, in which
+    /// case clicking opens the dropdown anchored at the click.
+    fn field_chip_for(
+        &self,
+        task_gid: &str,
+        field: &FieldValue,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let chip = field_chip(field, task_gid);
+        let Some(definition) = self.custom_fields.iter().find(|definition| {
+            // Older cached rows have no field gid; the name still matches.
+            definition.gid == field.gid || (field.gid.is_empty() && definition.name == field.name)
+        }) else {
+            return chip.into_any_element();
+        };
+        if definition.options.is_empty() {
+            return chip.into_any_element();
+        }
+        let task = task_gid.to_string();
+        let field_gid = definition.gid.clone();
+        chip.cursor_pointer()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                    this.field_menu = Some(FieldMenu::new(&task, &field_gid, event.position));
+                    cx.notify();
+                }),
+            )
+            .into_any_element()
+    }
+
+    /// The dropdown panel, drawn above everything at the click position.
+    fn render_field_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let menu = self.field_menu.as_ref()?;
+        let definition = self
+            .custom_fields
+            .iter()
+            .find(|definition| definition.gid == menu.field_gid)?;
+        let current = self
+            .tasks
+            .iter()
+            .find(|task| task.gid == menu.task_gid)
+            .and_then(|task| {
+                task.fields
+                    .iter()
+                    .find(|field| field.name == definition.name)
+            })
+            .map(|field| field.value.clone());
+        let mut items: Vec<AnyElement> = Vec::new();
+        for option in &definition.options {
+            let task = menu.task_gid.clone();
+            let field_gid = definition.gid.clone();
+            let option_gid = option.gid.clone();
+            let colour = crate::theme::annotation(option.color.as_deref().unwrap_or_default());
+            let selected = current.as_deref() == Some(option.name.as_str());
+            items.push(
+                h_flex()
+                    .id(ElementId::Name(
+                        format!("field-option-{}-{}", definition.gid, option.gid).into(),
+                    ))
+                    .w_full()
+                    .gap_2()
+                    .px_2()
+                    .py_2()
+                    .rounded_md()
+                    .items_center()
+                    .cursor_pointer()
+                    .bg(if selected {
+                        cx.theme().accent
+                    } else {
+                        cx.theme().transparent
+                    })
+                    .child(div().w(px(8.)).h(px(8.)).rounded_full().bg(colour))
+                    .child(Label::new(option.name.clone()).text_xs())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.send(CoreCommand::SetCustomField {
+                            task_gid: task.clone(),
+                            field_gid: field_gid.clone(),
+                            values: vec![option_gid.clone()],
+                        });
+                        this.field_menu = None;
+                        cx.notify();
+                    }))
+                    .into_any_element(),
+            );
+        }
+        Some(
+            div()
+                .absolute()
+                .left(menu.anchor.x)
+                .top(menu.anchor.y)
+                .w(px(190.))
+                .max_h(px(260.))
+                .overflow_y_scrollbar()
+                .p_1()
+                .rounded_md()
+                .border_1()
+                .border_color(cx.theme().border)
+                .bg(cx.theme().popover)
+                .children(items)
+                .into_any_element(),
+        )
+    }
+
+    /// A full-window backdrop that closes the dropdown on the next click.
+    fn render_field_backdrop(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        self.field_menu.as_ref()?;
+        Some(
+            div()
+                .id(ElementId::Name("field-menu-backdrop".into()))
+                .absolute()
+                .top_0()
+                .left_0()
+                .w_full()
+                .h_full()
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.field_menu = None;
+                    cx.notify();
+                }))
+                .into_any_element(),
+        )
+    }
+
     /// Cycles an enum field to its next option, so a board chip is editable.
     fn cycle_field(&mut self, task_gid: String, field_gid: String, cx: &mut Context<Self>) {
         let Some(definition) = self
@@ -2494,31 +2534,17 @@ impl AppShell {
         cx.notify();
     }
 
-    /// A chip on a board card: clickable when the field has options to cycle.
-    fn board_field_chip(
-        &mut self,
-        field: &FieldValue,
-        task_gid: &str,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let chip = field_chip(field, task_gid);
-        let Some(definition) = self
-            .custom_fields
-            .iter()
-            .find(|definition| definition.gid == field.gid)
-        else {
-            return chip.into_any_element();
-        };
-        if definition.options.len() < 2 {
-            return chip.into_any_element();
-        }
-        let field_gid = field.gid.clone();
-        let gid = task_gid.to_string();
-        chip.cursor_pointer()
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.cycle_field(gid.clone(), field_gid.clone(), cx)
-            }))
-            .into_any_element()
+    /// Opens the field dropdown without a real click (UI tests drive this).
+    #[doc(hidden)]
+    pub fn open_field_dropdown(&mut self, task_gid: &str, field_gid: &str, cx: &mut Context<Self>) {
+        self.field_menu = Some(FieldMenu::new(task_gid, field_gid, Point::default()));
+        cx.notify();
+    }
+
+    /// Whether the field dropdown is open.
+    #[doc(hidden)]
+    pub fn field_dropdown_open(&self) -> bool {
+        self.field_menu.is_some()
     }
 
     /// Moves a task to the next section (UI tests drive this).
@@ -2685,7 +2711,7 @@ impl AppShell {
             .fields
             .iter()
             .take(4)
-            .map(|field| self.board_field_chip(field, &task.gid, cx))
+            .map(|field| self.field_chip_for(&task.gid, field, cx))
             .collect();
         let extra_fields = task.fields.len().saturating_sub(4);
 
@@ -2750,9 +2776,12 @@ impl AppShell {
             MouseButton::Left,
             cx.listener(|this, _, _, _| this.claim_drawer_press()),
         )
-        .on_click(
-            cx.listener(move |this, _, window, cx| this.open_task(open_gid.clone(), window, cx)),
-        )
+        .on_click(cx.listener(move |this, _, window, cx| {
+            if this.field_menu.is_some() {
+                return;
+            }
+            this.open_task(open_gid.clone(), window, cx);
+        }))
         .into_any_element()
     }
 
@@ -3373,11 +3402,16 @@ impl Render for AppShell {
             )
             .children(drawer);
 
+        let field_backdrop = self.render_field_backdrop(cx);
+        let field_menu = self.render_field_menu(cx);
+
         let mut root = v_flex()
             .size_full()
             .bg(background)
             .child(main)
-            .child(footer);
+            .child(footer)
+            .children(field_backdrop)
+            .children(field_menu);
 
         root = root.on_action(cx.listener(|this, _: &TogglePalette, window, cx| {
             if this.palette_open {
@@ -3764,6 +3798,23 @@ fn checkbox(id: impl Into<ElementId>) -> Checkbox {
 /// A sidebar row that shows the hand cursor, same reason as the button helper.
 fn sidebar_item(label: impl Into<SharedString>) -> SidebarMenuItem {
     gpui_kit::component::sidebar::SidebarMenuItem::new(label).cursor_pointer()
+}
+
+/// The open custom-field dropdown: which task and field, and where it was opened.
+struct FieldMenu {
+    task_gid: String,
+    field_gid: String,
+    anchor: Point<Pixels>,
+}
+
+impl FieldMenu {
+    fn new(task_gid: &str, field_gid: &str, anchor: Point<Pixels>) -> Self {
+        Self {
+            task_gid: task_gid.to_string(),
+            field_gid: field_gid.to_string(),
+            anchor,
+        }
+    }
 }
 
 /// How a due date reads and how it is coloured.

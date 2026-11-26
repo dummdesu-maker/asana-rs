@@ -484,12 +484,14 @@ user-resizable). Property rows for due date, assignee and section with a leading
 icon. The due row *is* the date picker: its trigger shows the date (from the same
 helper as the list, so a due *time* shows its date) and clicking it opens the
 calendar directly, with no intermediate Set button and no second trigger. Custom
-fields render under the section row, up to six: an enum or multi-select field
-with options is a picker seeded with the current value (choosing one sends
-`SetCustomField` with one option, which updates the cache optimistically and
-`PUT`s the field gid or an array for a multi-select), and text, number and date
-fields are the read-only chip the list uses. The pane clips and its content
-scrolls, so a long detail never paints over the status footer. The definitions come from
+fields render under the section row, up to six: a chip whose field has options is
+clickable and opens a dropdown anchored at the click (the same dropdown serves
+the list and the board), choosing an option sends `SetCustomField` with one
+option, which updates the cache optimistically and `PUT`s the field gid or an
+array for a multi-select; text, number and date fields are read-only chips. A
+cached field without a gid still matches its definition by name. The pane is
+clipped and its content sits in an absolutely sized scroll box, so a long detail
+scrolls and never paints over the status footer. The definitions come from
 `GET /workspaces/{gid}/custom_fields` and are cached per workspace, so the
 pickers survive a restart offline. Markdown description with a Textarea editor;
 subtasks with per-row completion and inline creation; a comment feed and
@@ -568,8 +570,8 @@ and view mode.
 ## 6. Acceptance gates
 
 These are the checks that must pass before a milestone is called done. They
-describe the current, runnable suite (93 tests: 26 transport, 18
-cache/optimistic/sync, 15 engine, 26 shell, 8 app unit — 4 ranking and 4 Inbox
+describe the current, runnable suite (94 tests: 26 transport, 18
+cache/optimistic/sync, 15 engine, 27 shell, 8 app unit — 4 ranking and 4 Inbox
 labels), not an aspiration.
 
 **Milestone 1 - transport.**
