@@ -120,14 +120,14 @@ local scorer in `crates/asana-app/src/search.rs` (see 5.2).
 - The upstream document is vendored at a pinned commit with its SHA-256 and
   licence recorded in `specs/SOURCE.md`. The upstream licence is **MIT**.
 - `scripts/trim_oas.py` deterministically subsets the document: two runs are
-  byte-identical, and the trimmed copy has **40 paths and 113 components**
-  (86 schemas, 19 parameters, 6 responses, 2 security schemes), 12 tags and about
-  842 KB. Selection is per operation. The list is a development superset: the 17
-  operations the client calls today plus 24 its next features are expected to
-  need, so a codegen run already covers project detail, section editing, task
+  byte-identical, and the trimmed copy has **41 paths and 113 components**
+  (86 schemas, 19 parameters, 6 responses, 2 security schemes), 13 tags and about
+  866 KB. Selection is per operation. The list is a development superset: the
+  operations the client calls today plus the ones its next features are expected
+  to need, so a codegen run already covers project detail, section editing, task
   delete and duplicate, followers, dependencies, tags, favourites, comment
-  editing, project members, task counts, server typeahead and the Notifications
-  API. It also keeps the
+  editing, project members, task counts, server typeahead, the Notifications API
+  and the workspace custom-field definitions the drawer edits. It also keeps the
   security schemes the operations require and the tag definitions they are filed
   under, because a `$ref`-only closure drops both.
 - The trimmer refuses to write a document whose references do not resolve, whose
@@ -271,7 +271,8 @@ pub async fn move_task_to_section(
 ~~~sql
 app_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)
     -- last_workspace_gid, active_container_gid, active_container_kind
-    -- (project|user_task_list), view_mode (list|board), user_task_list:workspace_gid
+    -- (project|user_task_list), view_mode (list|board), user_task_list:workspace_gid,
+    -- custom_fields:workspace_gid (the field definitions, as JSON)
 
 workspaces (gid TEXT PRIMARY KEY, name TEXT NOT NULL, is_organization INTEGER NOT NULL)
 users (gid TEXT PRIMARY KEY, name TEXT NOT NULL, email TEXT)
@@ -335,13 +336,14 @@ core. It contains the full command and event set shipped today:
 `SelectMyTasks`, `SelectTask`, `RefreshView`, `SetWindowFocused`,
 `ToggleTaskComplete`, `CreateTask`, `UpdateTask`, `MoveTaskToSection`,
 `AddComment`, `RefreshInbox`, `MarkNotificationsRead`,
-`MarkNotificationsUnread`, `MarkAllNotificationsRead`, `SaveViewMode`,
-`Shutdown`.
+`MarkNotificationsUnread`, `MarkAllNotificationsRead`, `SetCustomField`,
+`SaveViewMode`, `Shutdown`.
 
 `CoreEvent`: `AuthRequired`, `AuthSucceeded`, `SnapshotLoaded`,
 `WorkspaceDataUpdated`, `ViewTasksLoaded`, `TaskDetailLoaded`,
 `TaskUpdated`, `TaskCreated`, `TempIdReplaced`, `TaskDeleted`,
-`StoryAdded`, `InboxLoaded`, `SyncStateChanged`, `Toast`.
+`StoryAdded`, `InboxLoaded`, `CustomFieldsLoaded`, `SyncStateChanged`,
+`Toast`.
 
 Delivery rules:
 
@@ -454,10 +456,11 @@ Search, and one view toggle: its icon and tooltip name the mode it switches to
 
 **List view.** `v_virtual_list` with 46 px rows: a 16 px horizontal inset, a
 checkbox, a title capped at 460 px and truncated, up to two custom-field chips
-(Priority, Status) tinted with the enum option's Asana colour, a calendar chip
-that turns red when overdue, a subtask-count chip and the assignee cluster: a
-coloured initial plus the name, capped and truncated so it cannot crowd the
-title. Each row and each
+(Priority, Status) tinted with the enum option's Asana colour, a due chip, a
+subtask-count chip and the assignee cluster: a coloured initial plus the name,
+capped and truncated so it cannot crowd the title. The due chip reads Yesterday
+(red), Today (yellow), Tomorrow (green) and otherwise the short date ("Nov 30"),
+coloured red once the date has passed. Each row and each
 section header carries a one-pixel hairline, so a long list reads as rows instead
 of a block of text. Section headers are 40 px with a chevron and a count; they are
 not collapsible (**[DEFERRED]**). The whole row opens the drawer.
@@ -478,8 +481,12 @@ user-resizable). Property rows for due date, assignee and section with a leading
 icon. The due row *is* the date picker: its trigger shows the date (from the same
 helper as the list, so a due *time* shows its date) and clicking it opens the
 calendar directly, with no intermediate Set button and no second trigger. Custom
-fields render under the section row as a name column plus the same coloured chip
-the list uses, up to six of them. Markdown description with a Textarea editor;
+fields render under the section row, up to six: an enum field with options is a
+picker seeded with the current value (choosing one sends `SetCustomField`, which
+updates the cache optimistically and `PUT`s the field gid), and any other field
+is the same read-only chip the list uses. The definitions come from
+`GET /workspaces/{gid}/custom_fields` and are cached per workspace, so the
+pickers survive a restart offline. Markdown description with a Textarea editor;
 subtasks with per-row completion and inline creation; a comment feed and
 composer. Selecting a task mounts the pane immediately and shows a
 skeleton in place of the details until the payload arrives, so switching from one
@@ -556,8 +563,8 @@ and view mode.
 ## 6. Acceptance gates
 
 These are the checks that must pass before a milestone is called done. They
-describe the current, runnable suite (88 tests: 24 transport, 18
-cache/optimistic/sync, 14 engine, 24 shell, 8 app unit — 4 ranking and 4 Inbox
+describe the current, runnable suite (91 tests: 26 transport, 18
+cache/optimistic/sync, 15 engine, 24 shell, 8 app unit — 4 ranking and 4 Inbox
 labels), not an aspiration.
 
 **Milestone 1 - transport.**
@@ -707,8 +714,8 @@ Each correction is grounded in a measurement, the vendored OAS, or the code.
 
 - Pinned commit `466e40b476c01ed5e50543a5616bc83d136aba14`, SHA-256
   `48609ae9b7e203fc352cc47f72ac8804aba491ddf1409ec873480f2278ae6131`, 3.5 MB.
-- 40 paths and 113 components after trimming (86 schemas, 19 parameters, 6
-  responses, 2 security schemes), 12 tags, about 842 KB; byte-identical across
+- 41 paths and 113 components after trimming (86 schemas, 19 parameters, 6
+  responses, 2 security schemes), 13 tags, about 866 KB; byte-identical across
   runs. The keep list is a development superset, selected per operation.
 - The Notifications API is declared and public: `GET /users/{user_gid}/notifications`
   (scope `notifications:read`, workspace required, newest-first, active and

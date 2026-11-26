@@ -33,6 +33,11 @@ pub enum InverseOp {
     RemoveTask { gid: String },
     /// Delete a story that only existed optimistically.
     RemoveStory { gid: String },
+    /// Put a task's custom-field list back after a rejected field edit.
+    RestoreFields {
+        task_gid: String,
+        fields: Vec<crate::protocol::FieldValue>,
+    },
 }
 
 impl InverseOp {
@@ -43,6 +48,7 @@ impl InverseOp {
             InverseOp::RestoreMembership { task_gid, .. } => task_gid,
             InverseOp::RemoveTask { gid } => gid,
             InverseOp::RemoveStory { gid } => gid,
+            InverseOp::RestoreFields { task_gid, .. } => task_gid,
         }
     }
 }

@@ -78,6 +78,7 @@ KEEP_OPERATIONS = {
     "/tags": ("post",),
     "/tags/{tag_gid}": ("get", "put", "delete"),
     "/tags/{tag_gid}/tasks": ("get",),
+    "/workspaces/{workspace_gid}/custom_fields": ("get",),
     "/workspaces/{workspace_gid}/tags": ("get", "post"),
     "/workspaces/{workspace_gid}/typeahead": ("get",),
     "/users/{user_gid}/favorites": ("get",),

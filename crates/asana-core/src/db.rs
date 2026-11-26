@@ -1084,6 +1084,16 @@ impl Db {
         Ok(())
     }
 
+    /// Replaces one task's custom-field list, used by an optimistic field edit.
+    pub fn set_task_fields(&self, task_gid: &str, fields: &[FieldValue]) -> Result<(), DbError> {
+        let json = serde_json::to_string(fields)?;
+        self.conn.execute(
+            "UPDATE tasks SET fields = ?2 WHERE gid = ?1",
+            params![task_gid, json],
+        )?;
+        Ok(())
+    }
+
     /// GIDs of the unread notifications in a workspace, newest first.
     pub fn unread_notification_gids(&self, workspace_gid: &str) -> Result<Vec<String>, DbError> {
         let mut statement = self.conn.prepare(
@@ -1336,6 +1346,9 @@ impl Db {
             }
             InverseOp::RemoveTask { gid } => self.delete_task(gid)?,
             InverseOp::RemoveStory { gid } => self.delete_story(gid)?,
+            InverseOp::RestoreFields { task_gid, fields } => {
+                self.set_task_fields(task_gid, fields)?;
+            }
         }
         Ok(())
     }
@@ -1376,6 +1389,7 @@ fn field_values(task: &Task) -> Vec<FieldValue> {
                 return None;
             }
             Some(FieldValue {
+                gid: field.gid.clone(),
                 name,
                 value,
                 color: option.and_then(|option| option.color.clone()),

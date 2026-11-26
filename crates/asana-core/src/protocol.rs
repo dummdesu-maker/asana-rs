@@ -84,6 +84,9 @@ pub struct ProjectRef {
 /// One custom-field value rendered as a chip: "Priority: High" in magenta.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct FieldValue {
+    /// The custom field's gid, which is what an edit targets.
+    #[serde(default)]
+    pub gid: String,
     pub name: String,
     pub value: String,
     /// Asana's colour name for the value, for example yellow or green.
@@ -157,6 +160,24 @@ pub struct InboxItem {
     pub subject_name: Option<String>,
     /// The story text, when the endpoint fills it in.
     pub story_text: Option<String>,
+}
+
+/// One selectable value of an enum custom field.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct FieldOption {
+    pub gid: String,
+    pub name: String,
+    pub color: Option<String>,
+}
+
+/// A workspace custom field definition: what an editable chip needs.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct CustomFieldDefinition {
+    pub gid: String,
+    pub name: String,
+    /// Asana's type name: enum, multi_enum, text, number, date, people.
+    pub kind: Option<String>,
+    pub options: Vec<FieldOption>,
 }
 
 /// Entry of the command-palette search index.
@@ -237,6 +258,12 @@ pub enum CoreCommand {
     MarkNotificationsUnread {
         gids: Vec<String>,
     },
+    /// Set an enum custom field to one of its options.
+    SetCustomField {
+        task_gid: String,
+        field_gid: String,
+        option_gid: String,
+    },
     SaveViewMode(ViewMode),
     Shutdown,
 }
@@ -303,6 +330,10 @@ pub enum CoreEvent {
         task_gid: String,
         temp_gid: Option<String>,
         story: StoryItem,
+    },
+    /// The workspace's custom fields and the options each one allows.
+    CustomFieldsLoaded {
+        fields: Vec<CustomFieldDefinition>,
     },
     /// The server-side Inbox for the active workspace, newest first.
     ///

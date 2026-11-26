@@ -13,8 +13,9 @@ use crate::auth::TokenStore;
 use crate::db::Db;
 use crate::optimistic::{EchoRegistry, InverseOp, OptimisticQueue};
 use crate::protocol::{
-    CoreCommand, CoreEvent, DueUpdate, ProjectSummary, SearchTaskEntry, SectionSummary,
-    TaskListItem, ToastLevel, UserSummary, ViewId, ViewMode,
+    CoreCommand, CoreEvent, CustomFieldDefinition, DueUpdate, FieldOption, FieldValue,
+    ProjectSummary, SearchTaskEntry, SectionSummary, TaskListItem, ToastLevel, UserSummary, ViewId,
+    ViewMode,
 };
 use crate::sync::{DEFAULT_TOKEN_TTL, classify, needs_full_refresh, token_is_stale};
 
@@ -86,6 +87,35 @@ impl Container {
     }
 }
 
+/// Settings key for a workspace's custom-field definitions.
+fn custom_fields_key(workspace_gid: &str) -> String {
+    format!("custom_fields:{workspace_gid}")
+}
+
+/// Maps an API definition onto the payload the shell edits with.
+fn field_definition(
+    definition: &asana_api::CustomFieldDefinition,
+) -> Option<CustomFieldDefinition> {
+    let name = definition.name.clone()?;
+    let options: Vec<FieldOption> = definition
+        .enum_options
+        .iter()
+        .filter_map(|option| {
+            Some(FieldOption {
+                gid: option.gid.clone(),
+                name: option.name.clone()?,
+                color: option.color.clone(),
+            })
+        })
+        .collect();
+    Some(CustomFieldDefinition {
+        gid: definition.gid.clone(),
+        name,
+        kind: definition.field_type.clone(),
+        options,
+    })
+}
+
 /// Key used to remember the resolved My Tasks gid for a workspace.
 fn utl_setting_key(workspace_gid: &str) -> String {
     format!("user_task_list:{workspace_gid}")
@@ -114,6 +144,8 @@ pub struct Engine {
     inbox_blocked: bool,
     /// The last Inbox load failure, shown in the pane next to the cached rows.
     inbox_error: Option<String>,
+    /// The workspace's custom fields, so a chip can be edited into an option.
+    custom_fields: Vec<CustomFieldDefinition>,
 }
 
 impl Engine {
@@ -141,6 +173,7 @@ impl Engine {
             selected_task: None,
             inbox_blocked: false,
             inbox_error: None,
+            custom_fields: Vec::new(),
         }
     }
 
@@ -358,6 +391,11 @@ impl Engine {
             CoreCommand::MarkNotificationsUnread { gids } => {
                 self.mark_notifications_unread(gids).await
             }
+            CoreCommand::SetCustomField {
+                task_gid,
+                field_gid,
+                option_gid,
+            } => self.set_custom_field(task_gid, field_gid, option_gid).await,
             CoreCommand::SaveViewMode(mode) => {
                 let value = match mode {
                     ViewMode::List => "list",
@@ -409,6 +447,18 @@ impl Engine {
                 Container::Project { gid }
             } else {
                 Container::UserTaskList { gid }
+            });
+        }
+
+        // Definitions cached from the last run, so editable chips exist before
+        // the first network round-trip.
+        if let Some(workspace) = self.workspace_gid.clone()
+            && let Ok(Some(json)) = self.db.setting(&custom_fields_key(&workspace))
+            && let Ok(fields) = serde_json::from_str::<Vec<CustomFieldDefinition>>(&json)
+        {
+            self.custom_fields = fields;
+            self.emit(CoreEvent::CustomFieldsLoaded {
+                fields: self.custom_fields.clone(),
             });
         }
 
@@ -552,6 +602,22 @@ impl Engine {
 
         if users.is_empty() {
             users = self.db.users(workspace_gid).unwrap_or_default();
+        }
+
+        // Definitions first, so the drawer can turn a chip into a picker.
+        match client.custom_fields(workspace_gid).await {
+            Ok(list) => {
+                self.custom_fields = list.iter().filter_map(field_definition).collect();
+                if let Ok(json) = serde_json::to_string(&self.custom_fields) {
+                    let _ = self
+                        .db
+                        .set_setting(&custom_fields_key(workspace_gid), &json);
+                }
+                self.emit(CoreEvent::CustomFieldsLoaded {
+                    fields: self.custom_fields.clone(),
+                });
+            }
+            Err(err) => self.handle_api_error(&err, "could not list custom fields"),
         }
 
         self.emit(CoreEvent::WorkspaceDataUpdated {
@@ -1406,6 +1472,87 @@ impl Engine {
 
     fn revert_notifications_read(&mut self, gids: &[String]) {
         self.set_notifications_read(gids, false);
+    }
+
+    /// Sets an enum custom field, optimistically then on the server.
+    async fn set_custom_field(&mut self, task_gid: String, field_gid: String, option_gid: String) {
+        let Some(definition) = self
+            .custom_fields
+            .iter()
+            .find(|definition| definition.gid == field_gid)
+            .cloned()
+        else {
+            return;
+        };
+        let Some(option) = definition
+            .options
+            .iter()
+            .find(|option| option.gid == option_gid)
+            .cloned()
+        else {
+            return;
+        };
+        let container = self.container_gid();
+        let Ok(Some(current)) = self.db.task_item(&task_gid, container.as_deref()) else {
+            return;
+        };
+        let previous = current.fields.clone();
+        let mut next = previous.clone();
+        match next.iter_mut().find(|field| field.gid == field_gid) {
+            Some(field) => {
+                field.name = definition.name.clone();
+                field.value = option.name.clone();
+                field.color = option.color.clone();
+            }
+            None => next.push(FieldValue {
+                gid: field_gid.clone(),
+                name: definition.name.clone(),
+                value: option.name.clone(),
+                color: option.color.clone(),
+            }),
+        }
+        if let Err(err) = self.db.set_task_fields(&task_gid, &next) {
+            self.toast(ToastLevel::Error, format!("cache write failed: {err}"));
+            return;
+        }
+        let _ = self.db.set_task_pending(&task_gid, true);
+        let inverse = InverseOp::RestoreFields {
+            task_gid: task_gid.clone(),
+            fields: previous,
+        };
+        let op_id = self.queue.enqueue(&task_gid, inverse.clone());
+        self.emit_task_updated(&task_gid);
+
+        let client = match self.client().await {
+            Ok(client) => client,
+            Err(err) => {
+                self.fail_mutation(
+                    op_id,
+                    &task_gid,
+                    inverse,
+                    ApiError::Malformed {
+                        message: err.to_string(),
+                    },
+                    "could not reach Asana",
+                );
+                return;
+            }
+        };
+
+        let patch = asana_api::TaskPatch {
+            custom_fields: vec![(field_gid, option_gid)],
+            ..Default::default()
+        };
+        match client.update_task(&task_gid, patch).await {
+            Ok(task) => self.settle(op_id, &task_gid, &task),
+            Err(error) => self.fail_mutation(
+                op_id,
+                &task_gid,
+                inverse,
+                error,
+                "could not change the field",
+            ),
+        }
     }
 
     // ------------------------------------------------------------------ sync

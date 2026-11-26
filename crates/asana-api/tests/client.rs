@@ -662,3 +662,72 @@ fn the_task_presets_request_custom_field_values() {
         }
     }
 }
+
+/// A workspace's custom field definitions come with their enum options, which is
+/// what an editable chip needs.
+#[tokio::test]
+async fn lists_workspace_custom_fields_with_their_options() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/workspaces/w1/custom_fields"))
+        .and(query_param(
+            "opt_fields",
+            asana_api::client::AsanaClient::CUSTOM_FIELD_FIELDS,
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": [{
+                "gid": "cf1",
+                "name": "Priority",
+                "type": "enum",
+                "enum_options": [
+                    { "gid": "o1", "name": "Low", "color": "green" },
+                    { "gid": "o2", "name": "High", "color": "magenta" }
+                ]
+            }]
+        })))
+        .mount(&server)
+        .await;
+
+    let fields = client(&server).custom_fields("w1").await.expect("fields");
+    assert_eq!(fields.len(), 1);
+    assert_eq!(fields[0].name.as_deref(), Some("Priority"));
+    assert_eq!(fields[0].enum_options.len(), 2);
+    assert_eq!(fields[0].enum_options[1].name.as_deref(), Some("High"));
+}
+
+/// Setting a custom field writes the documented object keyed by field gid.
+#[tokio::test]
+async fn updating_a_task_sets_custom_fields_by_gid() {
+    let server = MockServer::start().await;
+    Mock::given(method("PUT"))
+        .and(path("/tasks/t1"))
+        .and(body_json(json!({
+            "data": { "custom_fields": { "cf1": "o2" } }
+        })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": { "gid": "t1", "name": "Task 1", "completed": false,
+                "custom_fields": [{ "gid": "cf1", "name": "Priority", "type": "enum",
+                    "enum_value": { "gid": "o2", "name": "High", "color": "magenta" } }] }
+        })))
+        .mount(&server)
+        .await;
+
+    let task = client(&server)
+        .update_task(
+            "t1",
+            asana_api::TaskPatch {
+                custom_fields: vec![("cf1".to_string(), "o2".to_string())],
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("update succeeds");
+    assert_eq!(task.custom_fields.len(), 1);
+    assert_eq!(
+        task.custom_fields[0]
+            .enum_value
+            .as_ref()
+            .and_then(|o| o.name.as_deref()),
+        Some("High")
+    );
+}

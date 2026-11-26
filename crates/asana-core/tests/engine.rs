@@ -105,6 +105,22 @@ async fn mount_bootstrap(server: &MockServer) {
         .await;
 
     Mock::given(method("GET"))
+        .and(path("/workspaces/w1/custom_fields"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": [{
+                "gid": "cf1",
+                "name": "Priority",
+                "type": "enum",
+                "enum_options": [
+                    { "gid": "o1", "name": "Low", "color": "green" },
+                    { "gid": "o2", "name": "High", "color": "magenta" }
+                ]
+            }]
+        })))
+        .mount(server)
+        .await;
+
+    Mock::given(method("GET"))
         .and(path("/users/me/notifications"))
         .and(query_param("workspace", "w1"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
@@ -893,4 +909,55 @@ async fn marking_all_read_clears_every_unread_row() {
             .is_empty(),
         "every unread row must be marked read"
     );
+}
+
+/// Setting a custom field writes the field gid and takes the server's answer.
+#[tokio::test]
+async fn setting_a_custom_field_updates_the_cache() {
+    let server = MockServer::start().await;
+    mount_bootstrap(&server).await;
+    mount_initial_sync_token(&server, "tok1").await;
+
+    Mock::given(method("PUT"))
+        .and(path("/tasks/t1"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": {
+                "gid": "t1", "name": "Ship it", "completed": false,
+                "modified_at": "2026-11-25T11:00:00.000Z",
+                "memberships": [{ "project": { "gid": "p1" }, "section": { "gid": "s1" } }],
+                "custom_fields": [{ "gid": "cf1", "name": "Priority", "type": "enum",
+                    "display_value": "High",
+                    "enum_value": { "gid": "o2", "name": "High", "color": "magenta" } }]
+            }
+        })))
+        .mount(&server)
+        .await;
+
+    let (mut engine, rx) = engine(&server);
+    bootstrap_into_project(&mut engine, &rx).await;
+
+    engine
+        .handle(CoreCommand::SetCustomField {
+            task_gid: "t1".into(),
+            field_gid: "cf1".into(),
+            option_gid: "o2".into(),
+        })
+        .await;
+
+    let detail = engine
+        .db()
+        .task_detail("t1", Some("p1"))
+        .expect("detail")
+        .expect("row");
+    assert_eq!(detail.fields.len(), 1);
+    assert_eq!(detail.fields[0].name, "Priority");
+    assert_eq!(detail.fields[0].value, "High");
+
+    let requests = server.received_requests().await.expect("requests");
+    let put = requests
+        .iter()
+        .find(|request| request.method == wiremock::http::Method::PUT)
+        .expect("a task PUT");
+    let body: serde_json::Value = serde_json::from_slice(&put.body).expect("json");
+    assert_eq!(body["data"]["custom_fields"]["cf1"], "o2");
 }

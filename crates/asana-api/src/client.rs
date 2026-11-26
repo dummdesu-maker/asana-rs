@@ -13,8 +13,8 @@ use tracing::{debug, warn};
 
 use crate::error::{ApiError, AsanaErrorDetail, SyncError};
 use crate::models::{
-    DataEnvelope, Event, MarkNotificationsResult, Notification, Project, Section, Story, Task,
-    User, UserTaskList, Workspace,
+    CustomFieldDefinition, DataEnvelope, Event, MarkNotificationsResult, Notification, Project,
+    Section, Story, Task, User, UserTaskList, Workspace,
 };
 use crate::{BASE_URL, TASK_DETAIL_FIELDS, TASK_LIST_FIELDS};
 
@@ -105,12 +105,15 @@ pub struct TaskPatch {
     pub due: Option<DueField>,
     /// `None` leaves the assignee alone; `Some(None)` unassigns.
     pub assignee: Option<Option<String>>,
+    /// Custom field gid to the enum option gid to set on it.
+    pub custom_fields: Vec<(String, String)>,
 }
 
 impl TaskPatch {
     /// Whether the patch carries anything at all.
     pub fn is_empty(&self) -> bool {
-        self.name.is_none()
+        self.custom_fields.is_empty()
+            && self.name.is_none()
             && self.notes.is_none()
             && self.completed.is_none()
             && self.due.is_none()
@@ -139,6 +142,15 @@ impl TaskPatch {
                     None => Value::Null,
                 },
             );
+        }
+        if !self.custom_fields.is_empty() {
+            // Asana takes an object keyed by custom field gid, valued by the
+            // chosen enum option gid.
+            let mut fields = serde_json::Map::new();
+            for (field_gid, option_gid) in self.custom_fields {
+                fields.insert(field_gid, Value::String(option_gid));
+            }
+            data.insert("custom_fields".to_string(), Value::Object(fields));
         }
         Value::Object(data)
     }
@@ -305,6 +317,23 @@ impl AsanaClient {
             ],
         )
         .await
+    }
+
+    /// opt_fields for a workspace custom field: name, type and its options.
+    pub const CUSTOM_FIELD_FIELDS: &'static str =
+        "name,type,enum_options.gid,enum_options.name,enum_options.color";
+
+    /// `GET /workspaces/{gid}/custom_fields`.
+    ///
+    /// A task payload only carries the selected value; this is where the options
+    /// to choose from come from.
+    pub async fn custom_fields(
+        &self,
+        workspace_gid: &str,
+    ) -> Result<Vec<CustomFieldDefinition>, ApiError> {
+        let path = format!("/workspaces/{workspace_gid}/custom_fields");
+        self.get_paginated(&path, &[("opt_fields", Self::CUSTOM_FIELD_FIELDS)])
+            .await
     }
 
     /// Marks notifications read (`read`) or unread, reporting the gids that failed.

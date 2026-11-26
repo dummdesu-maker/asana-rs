@@ -26,12 +26,12 @@ polish/docs.
 |---|---|---|
 | Format | `cargo fmt --check` | clean |
 | Lints | `cargo clippy --workspace --all-targets -- -D warnings` | clean |
-| Tests | `cargo test --workspace` | 88 passed, 0 failed |
+| Tests | `cargo test --workspace` | 91 passed, 0 failed |
 | Build | `cargo build -p asana-app` | clean |
 | CLI | `asana-rs --print-db-path` | resolves the cache path |
 | Docs | no citation of a deleted spec, no broken code span | clean |
 
-Suite split: 24 transport, 18 cache/optimistic/sync, 14 engine, 24 shell, 8 app
+Suite split: 26 transport, 18 cache/optimistic/sync, 15 engine, 24 shell, 8 app
 unit (4 ranking, 4 Inbox labels).
 
 ---
@@ -186,6 +186,18 @@ copy-paste section banners are gone.
 The container kind is stored with its gid; a My Tasks section move is refused
 before mutating; event drops warn and the channel is roomier; the suite gains
 echo, expired-token, Retry-After, palette-Enter and view-mode coverage.
+
+### Tenth pass — due-date wording, editable fields
+
+Due dates now speak Asana: Yesterday (red), Today (yellow), Tomorrow (green),
+otherwise the short date, with past dates red; the drawer, list and card share
+one helper. Custom fields are editable when the workspace exposes enum options:
+the drawer builds one picker per enum field from
+`GET /workspaces/{gid}/custom_fields`, preselects the current value, and a choice
+sends `SetCustomField`, which rewrites the cached field list optimistically,
+enqueues a `RestoreFields` inverse and `PUT`s the field gid. Definitions are
+cached per workspace in settings. Tests: definitions and patch bodies at the
+transport, the engine round trip.
 
 ### Ninth pass — date picker, drawer fields
 

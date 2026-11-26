@@ -1057,11 +1057,13 @@ fn custom_fields_render_in_both_views(cx: &mut TestAppContext) {
     first.assignee_name = Some("Marco".into());
     first.fields = vec![
         FieldValue {
+            gid: "cf1".into(),
             name: "Priority".into(),
             value: "High".into(),
             color: Some("magenta".into()),
         },
         FieldValue {
+            gid: "cf1".into(),
             name: "Status".into(),
             value: "On track".into(),
             color: Some("green".into()),
@@ -1186,11 +1188,13 @@ fn the_drawer_shows_custom_fields(cx: &mut TestAppContext) {
     let mut task = detail("t1", "Ship it");
     task.fields = vec![
         FieldValue {
+            gid: "cf1".into(),
             name: "Priority".into(),
             value: "High".into(),
             color: Some("magenta".into()),
         },
         FieldValue {
+            gid: "cf1".into(),
             name: "Status".into(),
             value: "On track".into(),
             color: Some("green".into()),

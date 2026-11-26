@@ -101,6 +101,18 @@ pub struct CustomField {
     pub multi_enum_values: Vec<EnumOption>,
 }
 
+/// A workspace custom field and the options its enum values can take.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct CustomFieldDefinition {
+    pub gid: String,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default, rename = "type")]
+    pub field_type: Option<String>,
+    #[serde(default)]
+    pub enum_options: Vec<EnumOption>,
+}
+
 /// Asana task.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub struct Task {

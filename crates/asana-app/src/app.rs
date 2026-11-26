@@ -10,9 +10,9 @@ use std::time::Instant;
 use chrono::{DateTime, Local, NaiveDate, Timelike};
 
 use asana_core::{
-    CoreCommand, CoreEvent, CoreHandle, DueUpdate, FieldValue, InboxItem, ProjectSummary,
-    SearchTaskEntry, SectionSummary, StoryItem, TaskDetail, TaskListItem, ToastLevel, UserSummary,
-    ViewMode, WorkspaceSummary,
+    CoreCommand, CoreEvent, CoreHandle, CustomFieldDefinition, DueUpdate, FieldValue, InboxItem,
+    ProjectSummary, SearchTaskEntry, SectionSummary, StoryItem, TaskDetail, TaskListItem,
+    ToastLevel, UserSummary, ViewMode, WorkspaceSummary,
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
@@ -163,6 +163,12 @@ pub struct AppShell {
     inbox_unread: usize,
     /// Why the last Inbox load failed, shown in the pane when it is empty.
     inbox_error: Option<String>,
+    /// The workspace's custom fields, with the options an edit can choose from.
+    custom_fields: Vec<CustomFieldDefinition>,
+    /// One picker per enum field on the open task, keyed by field gid.
+    field_selects: Vec<(String, Entity<SelectState<SearchableVec<PickerItem>>>)>,
+    _field_subscriptions: Vec<Subscription>,
+    field_selects_for: Option<String>,
     show_inbox: bool,
     inbox_source: InboxSource,
     inbox_filter: InboxFilter,
@@ -276,6 +282,10 @@ impl AppShell {
             inbox_items: Vec::new(),
             inbox_unread: 0,
             inbox_error: None,
+            custom_fields: Vec::new(),
+            field_selects: Vec::new(),
+            _field_subscriptions: Vec::new(),
+            field_selects_for: None,
             show_inbox: false,
             inbox_source: InboxSource::Activity,
             inbox_filter: InboxFilter::Inbox,
@@ -633,6 +643,12 @@ impl AppShell {
                 if self.selected_task.as_deref() == Some(task_gid.as_str()) {
                     self.upsert_story(story);
                 }
+            }
+            CoreEvent::CustomFieldsLoaded { fields } => {
+                self.custom_fields = fields;
+                // Definitions decide which chips become pickers; rebuild on the
+                // next drawer render.
+                self.field_selects_for = None;
             }
             CoreEvent::InboxLoaded {
                 items,
@@ -1109,6 +1125,78 @@ impl AppShell {
         self.section_select = Some(section_state);
     }
 
+    /// Builds one picker per enum field on the open task.
+    ///
+    /// A field with options becomes a Select; one without stays a read-only chip.
+    fn rebuild_field_selects(
+        &mut self,
+        detail: &TaskDetail,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.field_selects.clear();
+        self._field_subscriptions.clear();
+        for field in &detail.fields {
+            let Some(definition) = self
+                .custom_fields
+                .iter()
+                .find(|definition| definition.gid == field.gid)
+            else {
+                continue;
+            };
+            if definition.options.is_empty() {
+                continue;
+            }
+            let items: Vec<PickerItem> = definition
+                .options
+                .iter()
+                .map(|option| PickerItem {
+                    value: option.gid.clone(),
+                    label: option.name.clone(),
+                })
+                .collect();
+            let state = cx.new(|cx| SelectState::new(SearchableVec::from(items), None, window, cx));
+            let field_gid = field.gid.clone();
+            let subscription = cx.subscribe(
+                &state,
+                move |this, _state, event: &SelectEvent<SearchableVec<PickerItem>>, cx| {
+                    let SelectEvent::Confirm(Some(value)) = event else {
+                        return;
+                    };
+                    let Some(task_gid) = this.selected_task.clone() else {
+                        return;
+                    };
+                    this.send(CoreCommand::SetCustomField {
+                        task_gid,
+                        field_gid: field_gid.clone(),
+                        option_gid: value.clone(),
+                    });
+                    cx.notify();
+                },
+            );
+            if let Some(row) = definition
+                .options
+                .iter()
+                .position(|option| option.name == field.value)
+            {
+                state.update(cx, |state, cx| {
+                    state.set_selected_index(
+                        Some(IndexPath {
+                            section: 0,
+                            row,
+                            column: 0,
+                        }),
+                        window,
+                        cx,
+                    );
+                });
+            }
+            self.field_selects.push((field.gid.clone(), state));
+            self._field_subscriptions.push(subscription);
+        }
+        self.field_selects_for = Some(detail.gid.clone());
+    }
+
     /// Builds the due-date picker for the open task.
     ///
     /// The picker is the control: its trigger shows the date and clicking it
@@ -1487,7 +1575,6 @@ impl AppShell {
         let border = cx.theme().border;
         let popover = cx.theme().popover;
         let muted_bg = cx.theme().muted;
-        let danger = cx.theme().danger;
 
         let header = h_flex()
             .items_center()
@@ -1677,8 +1764,26 @@ impl AppShell {
         if self.date_picker.is_none() {
             self.build_date_picker(window, cx);
         }
-        let due_text = due_label(detail.due_on.as_deref(), detail.due_at.as_deref())
+        let due = due_display(
+            detail.due_on.as_deref(),
+            detail.due_at.as_deref(),
+            Local::now().date_naive(),
+        );
+        let due_text = due
+            .as_ref()
+            .map(|(text, _)| text.clone())
             .unwrap_or_else(|| "No due date".to_string());
+        let due_colour = due
+            .as_ref()
+            .map(|(_, tone)| {
+                due_tone_colour(
+                    *tone,
+                    cx.theme().warning,
+                    cx.theme().success,
+                    cx.theme().danger,
+                )
+            })
+            .unwrap_or(muted);
         let due_control = h_flex()
             .gap_2()
             .items_center()
@@ -1686,7 +1791,7 @@ impl AppShell {
                 Icon::new(IconName::CalendarDays)
                     .w(px(14.))
                     .h(px(14.))
-                    .text_color(if detail.overdue { danger } else { muted }),
+                    .text_color(due_colour),
             )
             .child(
                 div()
@@ -1748,7 +1853,12 @@ impl AppShell {
             )
             .into_any_element();
 
-        // Custom fields, read-only for now: name column plus the coloured chip.
+        if self.field_selects_for.as_deref() != Some(detail.gid.as_str()) {
+            self.rebuild_field_selects(&detail, window, cx);
+        }
+
+        // Custom fields: a name column plus the chip, or a picker when the field
+        // has enum options to choose from.
         let field_rows: Vec<AnyElement> = detail
             .fields
             .iter()
@@ -1774,6 +1884,17 @@ impl AppShell {
                         div()
                             .flex_1()
                             .min_w(px(0.))
+                            .children(
+                                self.field_selects
+                                    .iter()
+                                    .find(|(gid, _)| gid == &field.gid)
+                                    .map(|(_, state)| {
+                                        div()
+                                            .cursor_pointer()
+                                            .child(Select::new(state).into_any_element())
+                                            .into_any_element()
+                                    }),
+                            )
                             .child(field_chip(field, &detail.gid)),
                     )
                     .into_any_element()
@@ -2192,8 +2313,13 @@ impl AppShell {
             .map(|field| field_chip(field, &task.gid))
             .collect();
         let selected = self.selected_task.as_deref() == Some(task.gid.as_str());
-        let due = due_text(task);
-        let overdue = task.overdue;
+        let warning = cx.theme().warning;
+        let success = cx.theme().success;
+        let due = due_display(
+            task.due_on.as_deref(),
+            task.due_at.as_deref(),
+            Local::now().date_naive(),
+        );
 
         let title = Label::new(task.name.clone()).text_sm();
         let title = if completed {
@@ -2244,7 +2370,13 @@ impl AppShell {
         // stay shrinkable so narrow panes still truncate instead of overflowing.
         .child(div().flex_1().max_w(px(460.)).min_w(px(0.)).child(title))
         .children(field_chips)
-        .children(due.map(|due| due_chip(due, overdue, muted, danger, chip_bg)))
+        .children(due.map(|(text, tone)| {
+            due_chip(
+                text,
+                due_tone_colour(tone, warning, success, danger),
+                chip_bg,
+            )
+        }))
         .children(
             (task.num_subtasks > 0)
                 .then(|| count_chip(task.num_subtasks, IconName::ListChecks, muted, chip_bg)),
@@ -2410,8 +2542,13 @@ impl AppShell {
         let check_gid = task.gid.clone();
         let open_gid = task.gid.clone();
         let completed = task.completed;
-        let due = due_text(&task);
-        let overdue = task.overdue;
+        let warning = cx.theme().warning;
+        let success = cx.theme().success;
+        let due = due_display(
+            task.due_on.as_deref(),
+            task.due_at.as_deref(),
+            Local::now().date_naive(),
+        );
         let assignee = task.assignee_name.clone();
         let subtasks = task.num_subtasks;
         let field_chips: Vec<AnyElement> = task
@@ -2458,7 +2595,13 @@ impl AppShell {
                         .items_center()
                         .flex_wrap()
                         .children(field_chips)
-                        .children(due.map(|due| due_chip(due, overdue, muted, danger, chip_bg)))
+                        .children(due.map(|(text, tone)| {
+                            due_chip(
+                                text,
+                                due_tone_colour(tone, warning, success, danger),
+                                chip_bg,
+                            )
+                        }))
                         .children(
                             (subtasks > 0).then(|| {
                                 count_chip(subtasks, IconName::ListChecks, muted, chip_bg)
@@ -3455,9 +3598,6 @@ fn field_chip(field: &FieldValue, task_gid: &str) -> AnyElement {
         .into_any_element()
 }
 
-/// The date to show for a task, preferring due_on and falling back to the date
-/// part of due_at, so the list, the board and the drawer cannot disagree about
-/// a task that carries a due time.
 /// A button that shows the hand cursor.
 ///
 /// The component default is the arrow; this shell uses a pointer for everything
@@ -3476,23 +3616,65 @@ fn sidebar_item(label: impl Into<SharedString>) -> SidebarMenuItem {
     gpui_kit::component::sidebar::SidebarMenuItem::new(label).cursor_pointer()
 }
 
-fn due_label(due_on: Option<&str>, due_at: Option<&str>) -> Option<String> {
-    due_on
+/// How a due date reads and how it is coloured.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DueTone {
+    Today,
+    Tomorrow,
+    Overdue,
+    Later,
+}
+
+/// The calendar date a task is due, preferring due_on and falling back to the
+/// date part of due_at so a due time is judged by its day.
+fn due_date(due_on: Option<&str>, due_at: Option<&str>) -> Option<NaiveDate> {
+    if let Some(date) = due_on
         .filter(|value| !value.is_empty())
-        .map(str::to_string)
-        .or_else(|| {
-            due_at
-                .filter(|value| !value.is_empty())
-                .map(|value| value.chars().take(10).collect())
-        })
+        .and_then(|value| NaiveDate::parse_from_str(value, "%Y-%m-%d").ok())
+    {
+        return Some(date);
+    }
+    let raw = due_at.filter(|value| !value.is_empty())?;
+    DateTime::parse_from_rfc3339(raw)
+        .ok()
+        .map(|instant| instant.date_naive())
 }
 
-fn due_text(task: &TaskListItem) -> Option<String> {
-    due_label(task.due_on.as_deref(), task.due_at.as_deref())
+/// The label and tone for a due date, the way Asana words them:
+/// Yesterday (red), Today (yellow), Tomorrow (green), otherwise "Nov 30".
+fn due_display(
+    due_on: Option<&str>,
+    due_at: Option<&str>,
+    today: NaiveDate,
+) -> Option<(String, DueTone)> {
+    let date = due_date(due_on, due_at)?;
+    let days = (date - today).num_days();
+    let (text, tone) = match days {
+        0 => ("Today".to_string(), DueTone::Today),
+        1 => ("Tomorrow".to_string(), DueTone::Tomorrow),
+        -1 => ("Yesterday".to_string(), DueTone::Overdue),
+        days if days < 0 => (short_date(date), DueTone::Overdue),
+        _ => (short_date(date), DueTone::Later),
+    };
+    Some((text, tone))
 }
 
-fn due_chip(due: String, overdue: bool, muted: Hsla, danger: Hsla, background: Hsla) -> AnyElement {
-    let color = if overdue { danger } else { muted };
+/// "Nov 30": the short form used once a date is not one of the three words.
+fn short_date(date: NaiveDate) -> String {
+    date.format("%b %-d").to_string()
+}
+
+fn due_tone_colour(tone: DueTone, pending: Hsla, success: Hsla, danger: Hsla) -> Hsla {
+    match tone {
+        DueTone::Today => pending,
+        DueTone::Tomorrow => success,
+        DueTone::Overdue => danger,
+        DueTone::Later => pending,
+    }
+}
+
+fn due_chip(due: String, colour: Hsla, background: Hsla) -> AnyElement {
+    let color = colour;
     h_flex()
         .flex_shrink_0()
         .gap_1()
