@@ -1634,8 +1634,27 @@ impl AppShell {
                 } else {
                     "-".to_string()
                 };
-                let toggle_gid = project.gid.clone();
-                let mut header = h_flex()
+                let section_control = if is_active {
+                    self.with_menu(
+                        &format!("project-section-{}", project.gid),
+                        MenuKind::Section {
+                            task_gid: detail.gid.clone(),
+                        },
+                        cx,
+                        Label::new(section_name)
+                            .text_xs()
+                            .text_color(muted)
+                            .into_any_element(),
+                    )
+                } else {
+                    Label::new(section_name)
+                        .text_xs()
+                        .text_color(muted)
+                        .into_any_element()
+                };
+                // The whole head is the toggle; the section control stays its own
+                // target, so its click does not collapse the group.
+                let header = h_flex()
                     .id(ElementId::Name(
                         format!("project-row-{}", project.gid).into(),
                     ))
@@ -1645,63 +1664,46 @@ impl AppShell {
                     .items_center()
                     .border_b_1()
                     .border_color(border)
-                    .child(
-                        button(ElementId::Name(
-                            format!("project-toggle-{}", project.gid).into(),
-                        ))
-                        .icon(if collapsed {
-                            IconName::ChevronRight
-                        } else {
-                            IconName::ChevronDown
-                        })
-                        .compact()
-                        .ghost()
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.toggle_project_collapsed(&toggle_gid, cx);
-                        })),
-                    )
-                    .child(
-                        div()
-                            .w(px(14.))
-                            .h(px(14.))
-                            .rounded_sm()
-                            .flex_shrink_0()
-                            .bg(crate::theme::avatar(&project.name).0),
-                    )
                     .child({
                         let name_gid = project.gid.clone();
-                        div()
+                        h_flex()
                             .id(ElementId::Name(
-                                format!("project-name-{}", project.gid).into(),
+                                format!("project-head-{}", project.gid).into(),
                             ))
+                            .flex_1()
+                            .min_w(px(0.))
+                            .gap_2()
+                            .items_center()
                             .cursor_pointer()
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.toggle_project_collapsed(&name_gid, cx);
                             }))
+                            .child(
+                                Icon::new(if collapsed {
+                                    IconName::ChevronRight
+                                } else {
+                                    IconName::ChevronDown
+                                })
+                                .w(px(14.))
+                                .h(px(14.))
+                                .flex_shrink_0()
+                                .text_color(muted),
+                            )
+                            .child(
+                                div()
+                                    .w(px(14.))
+                                    .h(px(14.))
+                                    .rounded_sm()
+                                    .flex_shrink_0()
+                                    .bg(crate::theme::avatar(&project.name).0),
+                            )
                             .child(
                                 Label::new(project.name.clone())
                                     .text_sm()
                                     .font_weight(FontWeight::MEDIUM),
                             )
                     })
-                    .child(div().flex_1());
-                if is_active {
-                    header = header.child(
-                        self.with_menu(
-                            &format!("project-section-{}", project.gid),
-                            MenuKind::Section {
-                                task_gid: detail.gid.clone(),
-                            },
-                            cx,
-                            Label::new(section_name)
-                                .text_xs()
-                                .text_color(muted)
-                                .into_any_element(),
-                        ),
-                    );
-                } else {
-                    header = header.child(Label::new(section_name).text_xs().text_color(muted));
-                }
+                    .child(section_control);
                 project_rows.push(header.into_any_element());
                 if !collapsed {
                     project_rows.extend(self.field_rows_for_project(&detail, &project.gid, cx));
