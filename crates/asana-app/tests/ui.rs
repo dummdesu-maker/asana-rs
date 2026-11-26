@@ -68,6 +68,7 @@ fn detail(gid: &str, name: &str) -> TaskDetail {
         section_gid: None,
         modified_at: None,
         sync_pending: false,
+        fields: Vec::new(),
     }
 }
 
@@ -256,6 +257,8 @@ fn task_detail_event_opens_the_drawer(cx: &mut TestAppContext) {
                 section_gid: None,
                 modified_at: None,
                 sync_pending: false,
+
+                fields: Vec::new(),
             },
             subtasks: Vec::new(),
             stories: Vec::new(),
@@ -301,6 +304,8 @@ fn a_late_detail_response_does_not_reopen_a_closed_drawer(cx: &mut TestAppContex
         section_gid: None,
         modified_at: None,
         sync_pending: false,
+
+        fields: Vec::new(),
     };
 
     apply(
@@ -737,6 +742,8 @@ fn posting_a_comment_renders_it_once(cx: &mut TestAppContext) {
                 section_gid: None,
                 modified_at: None,
                 sync_pending: false,
+
+                fields: Vec::new(),
             },
             subtasks: Vec::new(),
             stories: Vec::new(),
@@ -794,6 +801,8 @@ fn submitting_a_comment_clears_the_composer(cx: &mut TestAppContext) {
                 section_gid: None,
                 modified_at: None,
                 sync_pending: false,
+
+                fields: Vec::new(),
             },
             subtasks: Vec::new(),
             stories: Vec::new(),
@@ -852,6 +861,8 @@ fn enter_in_the_composer_posts_on_the_next_render(cx: &mut TestAppContext) {
                 section_gid: None,
                 modified_at: None,
                 sync_pending: false,
+
+                fields: Vec::new(),
             },
             subtasks: Vec::new(),
             stories: Vec::new(),
@@ -1165,4 +1176,41 @@ fn the_inbox_circle_toggles_read_and_unread(cx: &mut TestAppContext) {
         }
     }
     assert_eq!((unread, read), (1, 1), "both directions reach the core");
+}
+
+/// The drawer renders custom-field chips and the due-date picker control.
+#[gpui_kit::test]
+fn the_drawer_shows_custom_fields(cx: &mut TestAppContext) {
+    let (window, shell) = open_shell(cx, fake_core());
+    shell.update(cx, |view, _| view.request_task("t1".into()));
+    let mut task = detail("t1", "Ship it");
+    task.fields = vec![
+        FieldValue {
+            name: "Priority".into(),
+            value: "High".into(),
+            color: Some("magenta".into()),
+        },
+        FieldValue {
+            name: "Status".into(),
+            value: "On track".into(),
+            color: Some("green".into()),
+        },
+    ];
+    apply(
+        cx,
+        window,
+        &shell,
+        CoreEvent::TaskDetailLoaded {
+            requested_gid: "t1".into(),
+            task,
+            subtasks: Vec::new(),
+            stories: Vec::new(),
+        },
+    );
+
+    cx.update_window(window.into(), |_, window, cx| {
+        shell.update(cx, |_view, cx| cx.notify());
+        window.refresh();
+    })
+    .expect("render the drawer with fields and the date picker");
 }

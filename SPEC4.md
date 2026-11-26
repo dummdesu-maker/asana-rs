@@ -475,10 +475,13 @@ acceptance path.
 
 **Drawer.** Fixed width clamped to 300-440 px from the viewport (**[DEFERRED]**:
 user-resizable). Property rows for due date, assignee and section with a leading
-icon; the due label comes from the same helper as the list, so a task with a due
-*time* shows its date instead of "No due date". Markdown description with a
-Textarea editor; subtasks with per-row completion and inline creation; a comment
-feed and composer. Selecting a task mounts the pane immediately and shows a
+icon. The due row *is* the date picker: its trigger shows the date (from the same
+helper as the list, so a due *time* shows its date) and clicking it opens the
+calendar directly, with no intermediate Set button and no second trigger. Custom
+fields render under the section row as a name column plus the same coloured chip
+the list uses, up to six of them. Markdown description with a Textarea editor;
+subtasks with per-row completion and inline creation; a comment feed and
+composer. Selecting a task mounts the pane immediately and shows a
 skeleton in place of the details until the payload arrives, so switching from one
 task to another swaps content instead of closing and reopening the drawer. A press
 that starts on a row, a card or a header control claims itself, so the
@@ -553,8 +556,8 @@ and view mode.
 ## 6. Acceptance gates
 
 These are the checks that must pass before a milestone is called done. They
-describe the current, runnable suite (87 tests: 24 transport, 18
-cache/optimistic/sync, 14 engine, 23 shell, 8 app unit — 4 ranking and 4 Inbox
+describe the current, runnable suite (88 tests: 24 transport, 18
+cache/optimistic/sync, 14 engine, 24 shell, 8 app unit — 4 ranking and 4 Inbox
 labels), not an aspiration.
 
 **Milestone 1 - transport.**

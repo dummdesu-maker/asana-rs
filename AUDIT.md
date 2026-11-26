@@ -26,12 +26,12 @@ polish/docs.
 |---|---|---|
 | Format | `cargo fmt --check` | clean |
 | Lints | `cargo clippy --workspace --all-targets -- -D warnings` | clean |
-| Tests | `cargo test --workspace` | 87 passed, 0 failed |
+| Tests | `cargo test --workspace` | 88 passed, 0 failed |
 | Build | `cargo build -p asana-app` | clean |
 | CLI | `asana-rs --print-db-path` | resolves the cache path |
 | Docs | no citation of a deleted spec, no broken code span | clean |
 
-Suite split: 24 transport, 18 cache/optimistic/sync, 14 engine, 23 shell, 8 app
+Suite split: 24 transport, 18 cache/optimistic/sync, 14 engine, 24 shell, 8 app
 unit (4 ranking, 4 Inbox labels).
 
 ---
@@ -186,6 +186,18 @@ copy-paste section banners are gone.
 The container kind is stored with its gid; a My Tasks section move is refused
 before mutating; event drops warn and the channel is roomier; the suite gains
 echo, expired-token, Retry-After, palette-Enter and view-mode coverage.
+
+### Ninth pass — date picker, drawer fields
+
+The due row used to be a label plus a Set button that opened a DatePicker, which
+rendered its own "Select date" trigger — two controls to change one field. The
+picker is now the row's control: created once per opened task, seeded by its own
+state, minimal appearance, placeholder showing the current date, clicking it opens
+the calendar, and a cleared value sends `DueUpdate::Clear`.
+
+`TaskDetail` carries the same custom-field values as the list row, read from the
+same column, and the drawer renders them as a name column plus the tinted chip
+(up to six). Tests: the detail round trip and a drawer render with fields.
 
 ### Eighth pass — Inbox rows, error honesty, overflow
 

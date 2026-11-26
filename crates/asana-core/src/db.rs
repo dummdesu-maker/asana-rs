@@ -673,7 +673,7 @@ impl Db {
     ) -> Result<Option<TaskDetail>, DbError> {
         let mut statement = self.conn.prepare(
             "SELECT gid, name, completed, COALESCE(notes_md, ''), due_on, due_at, parent_gid,
-                    notes, html_notes, modified_at, sync_pending
+                    notes, html_notes, modified_at, sync_pending, fields
              FROM tasks WHERE gid = ?1",
         )?;
         let row = statement
@@ -690,6 +690,7 @@ impl Db {
                     row.get::<_, Option<String>>(8)?,
                     row.get::<_, Option<String>>(9)?,
                     row.get::<_, i64>(10)?,
+                    fields_column(row, 11)?,
                 ))
             })
             .optional()?;
@@ -706,6 +707,7 @@ impl Db {
             html_notes,
             modified_at,
             sync_pending,
+            fields,
         )) = row
         else {
             return Ok(None);
@@ -781,6 +783,7 @@ impl Db {
             section_gid,
             modified_at,
             sync_pending: sync_pending != 0,
+            fields,
         }))
     }
 

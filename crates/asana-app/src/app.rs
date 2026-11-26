@@ -974,6 +974,7 @@ impl AppShell {
         self.request_task(task_gid);
         self.date_picker = None;
         self._date_subscription = None;
+        self.build_date_picker(window, cx);
         self.rebuild_pickers(window, cx);
         cx.notify();
     }
@@ -1108,29 +1109,37 @@ impl AppShell {
         self.section_select = Some(section_state);
     }
 
-    fn open_date_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let picker = cx.new(|cx| DatePickerState::new(window, cx));
+    /// Builds the due-date picker for the open task.
+    ///
+    /// The picker is the control: its trigger shows the date and clicking it
+    /// opens the calendar, so there is no separate label and no second button.
+    fn build_date_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Match the format the rest of the app shows for due dates.
+        let picker = cx.new(|cx| DatePickerState::new(window, cx).date_format("%Y-%m-%d"));
         let subscription = cx.subscribe(&picker, |this, _picker, event: &DatePickerEvent, cx| {
-            let DatePickerEvent::Change(PickerDateTime::Single(Some(value))) = event else {
+            let DatePickerEvent::Change(value) = event;
+            let Some(task_gid) = this.selected_task.clone() else {
                 return;
             };
-            let due = value.date().strftime("%Y-%m-%d").to_string();
-            if let Some(task_gid) = this.selected_task.clone() {
-                this.send(CoreCommand::UpdateTask {
-                    task_gid,
-                    name: None,
-                    notes: None,
-                    due: Some(DueUpdate::Date(due)),
-                    assignee_gid: None,
-                });
-            }
-            this.date_picker = None;
-            this._date_subscription = None;
+            let due = match value {
+                PickerDateTime::Single(Some(value)) => {
+                    DueUpdate::Date(value.date().strftime("%Y-%m-%d").to_string())
+                }
+                // Clearing the field clears both due columns.
+                PickerDateTime::Single(None) | PickerDateTime::Range(None, _) => DueUpdate::Clear,
+                _ => return,
+            };
+            this.send(CoreCommand::UpdateTask {
+                task_gid,
+                name: None,
+                notes: None,
+                due: Some(due),
+                assignee_gid: None,
+            });
             cx.notify();
         });
         self.date_picker = Some(picker);
         self._date_subscription = Some(subscription);
-        cx.notify();
     }
 
     fn begin_title_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1663,6 +1672,13 @@ impl AppShell {
             })
             .collect();
 
+        // The picker is created once per opened task; render_drawer guarantees it
+        // exists, so the due row never shows a dead date.
+        if self.date_picker.is_none() {
+            self.build_date_picker(window, cx);
+        }
+        let due_text = due_label(detail.due_on.as_deref(), detail.due_at.as_deref())
+            .unwrap_or_else(|| "No due date".to_string());
         let due_control = h_flex()
             .gap_2()
             .items_center()
@@ -1673,23 +1689,16 @@ impl AppShell {
                     .text_color(if detail.overdue { danger } else { muted }),
             )
             .child(
-                Label::new(
-                    due_label(detail.due_on.as_deref(), detail.due_at.as_deref())
-                        .unwrap_or_else(|| "No due date".to_string()),
-                )
-                .text_sm()
-                .text_color(if detail.overdue { danger } else { muted }),
-            )
-            .child(
-                button("pick-due")
-                    .label("Set")
-                    .compact()
-                    .on_click(cx.listener(|this, _, window, cx| this.open_date_picker(window, cx))),
-            )
-            .children(
-                self.date_picker
-                    .clone()
-                    .map(|picker| DatePicker::new(&picker).cursor_pointer().into_any_element()),
+                div()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .children(self.date_picker.clone().map(|picker| {
+                        DatePicker::new(&picker)
+                            .appearance(false)
+                            .placeholder(due_text.clone())
+                            .cursor_pointer()
+                            .into_any_element()
+                    })),
             )
             .into_any_element();
 
@@ -1738,6 +1747,38 @@ impl AppShell {
                     })),
             )
             .into_any_element();
+
+        // Custom fields, read-only for now: name column plus the coloured chip.
+        let field_rows: Vec<AnyElement> = detail
+            .fields
+            .iter()
+            .take(6)
+            .map(|field| {
+                h_flex()
+                    .gap_3()
+                    .py_2()
+                    .items_center()
+                    .border_b_1()
+                    .border_color(border)
+                    .child(
+                        div().w(px(104.)).flex_shrink_0().child(
+                            Label::new(field.name.clone())
+                                .id(ElementId::Name(
+                                    format!("field-label-{}-{}", detail.gid, field.name).into(),
+                                ))
+                                .text_xs()
+                                .text_color(muted),
+                        ),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .child(field_chip(field, &detail.gid)),
+                    )
+                    .into_any_element()
+            })
+            .collect();
 
         let section_label = |icon: IconName, text: &str| {
             h_flex()
@@ -1791,6 +1832,7 @@ impl AppShell {
                     border,
                     muted,
                 ))
+                .children(field_rows)
                 .child(section_label(IconName::Type, "Description"))
                 .child(notes_area)
                 .child(div().h(px(1.)).bg(border))

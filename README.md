@@ -7,7 +7,7 @@ Tokio and reqwest for the API. One binary, no webview, no Node runtime.
 
 Working: PAT sign-in (OS keychain), project navigation, cached list and board
 views, detail drawer (title, notes, assignee, section, due date), subtasks,
-comments, custom-field chips (Priority, Status) in both views, optimistic writes
+comments, custom-field chips (Priority, Status) in both views and the drawer, optimistic writes
 with rollback, 60 s delta sync with jitter, an Inbox with Asana's notifications
 (Activity) plus the app's own notices (System), a Catppuccin Macchiato theme, and
 a searchable offline cache that survives restarts. Esc closes the palette or
@@ -70,7 +70,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ~~~
 
-87 tests (24 transport, 18 cache/optimistic/sync, 14 engine, 23 shell, 8 app unit),
+88 tests (24 transport, 18 cache/optimistic/sync, 14 engine, 24 shell, 8 app unit),
 all without a keychain or network.
 
 ## Benchmark

@@ -576,4 +576,12 @@ fn task_rows_keep_custom_field_chips() {
     // The list query resolves the same chips, because both read one column.
     let listed = db.task_list("p1").expect("list");
     assert_eq!(listed[0].fields.len(), 2);
+
+    // The drawer payload carries them too.
+    let detail = db
+        .task_detail("t1", Some("p1"))
+        .expect("detail")
+        .expect("row");
+    assert_eq!(detail.fields.len(), 2, "the drawer shows the same chips");
+    assert_eq!(detail.fields[0].value, "High");
 }

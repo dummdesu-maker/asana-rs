@@ -126,6 +126,8 @@ pub struct TaskDetail {
     pub section_gid: Option<String>,
     pub modified_at: Option<String>,
     pub sync_pending: bool,
+    /// Custom fields with a displayable value, in Asana's order.
+    pub fields: Vec<FieldValue>,
 }
 
 /// One story/comment in the detail drawer.
