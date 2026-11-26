@@ -6,7 +6,6 @@ use std::time::Instant;
 
 use asana_app::AppShell;
 use asana_core::{CoreHandle, EngineConfig, KeyringTokenStore, MemoryTokenStore, TokenStore};
-use gpui_kit::component::{Theme, ThemeMode};
 use gpui_kit::*;
 
 fn main() {
@@ -47,7 +46,7 @@ fn main() {
         .with_assets(gpui_kit::assets::AllAssets)
         .run(move |cx| {
             gpui_kit::init(cx);
-            Theme::change(ThemeMode::Dark, None, cx);
+            asana_app::theme::apply(cx);
             let window_options = WindowOptions {
                 window_bounds: Some(WindowBounds::centered(
                     None,

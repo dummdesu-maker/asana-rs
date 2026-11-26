@@ -1301,6 +1301,7 @@ impl AppShell {
                     .gap_3()
                     .items_center()
                     .rounded_md()
+                    .cursor_pointer()
                     .child(Icon::new(icon).w(px(14.)).h(px(14.)).text_color(muted))
                     .child(Label::new(entry.name).text_sm().flex_1().truncate())
                     .children(entry.project_name.map(|name| {
@@ -1332,7 +1333,7 @@ impl AppShell {
                 .child(div().flex_1().child(Input::new(&input)));
         }
         head = head.child(
-            Button::new("close-palette")
+            button("close-palette")
                 .icon(IconName::X)
                 .compact()
                 .tooltip("Close")
@@ -1452,7 +1453,7 @@ impl AppShell {
             )
             .child(div().flex_1())
             .child(
-                Button::new("close-drawer")
+                button("close-drawer")
                     .icon(IconName::X)
                     .compact()
                     .tooltip("Close")
@@ -1465,7 +1466,7 @@ impl AppShell {
                 .items_start()
                 .child(div().flex_1().child(Input::new(&input)))
                 .child(
-                    Button::new("save-title")
+                    button("save-title")
                         .label("Save")
                         .primary()
                         .on_click(cx.listener(|this, _, _, cx| this.save_title(cx))),
@@ -1483,7 +1484,7 @@ impl AppShell {
                     ),
                 )
                 .child(
-                    Button::new("edit-title")
+                    button("edit-title")
                         .icon(IconName::SquarePen)
                         .compact()
                         .tooltip("Edit title")
@@ -1499,7 +1500,7 @@ impl AppShell {
             .gap_2()
             .py_1()
             .child(
-                Checkbox::new("drawer-complete")
+                checkbox("drawer-complete")
                     .checked(detail.completed)
                     .on_change(cx.listener({
                         let task_gid = task_gid.clone();
@@ -1527,7 +1528,7 @@ impl AppShell {
                 .gap_2()
                 .child(Textarea::new(&input))
                 .child(
-                    Button::new("save-notes")
+                    button("save-notes")
                         .label("Save notes")
                         .primary()
                         .on_click(cx.listener(|this, _, _, cx| this.save_notes(cx))),
@@ -1543,7 +1544,7 @@ impl AppShell {
                         .child(TextView::markdown("notes", detail.notes_md.clone())),
                 )
                 .child(
-                    Button::new("edit-notes")
+                    button("edit-notes")
                         .icon(IconName::SquarePen)
                         .label("Edit")
                         .compact()
@@ -1566,7 +1567,7 @@ impl AppShell {
                     .py_1()
                     .items_center()
                     .child(
-                        Checkbox::new(ElementId::Name(
+                        checkbox(ElementId::Name(
                             format!("subtask-check-{}", subtask.gid).into(),
                         ))
                         .checked(completed)
@@ -1633,7 +1634,7 @@ impl AppShell {
                 .text_color(if detail.overdue { danger } else { muted }),
             )
             .child(
-                Button::new("pick-due")
+                button("pick-due")
                     .label("Set")
                     .compact()
                     .on_click(cx.listener(|this, _, window, cx| this.open_date_picker(window, cx))),
@@ -1641,7 +1642,7 @@ impl AppShell {
             .children(
                 self.date_picker
                     .clone()
-                    .map(|picker| DatePicker::new(&picker).into_any_element()),
+                    .map(|picker| DatePicker::new(&picker).cursor_pointer().into_any_element()),
             )
             .into_any_element();
 
@@ -1658,6 +1659,8 @@ impl AppShell {
                 div()
                     .flex_1()
                     .min_w(px(0.))
+                    // Select sets no cursor itself, so the wrapper supplies it.
+                    .cursor_pointer()
                     .children(self.assignee_select.clone().map(|state| {
                         Select::new(&state)
                             .placeholder("Unassigned")
@@ -1679,6 +1682,8 @@ impl AppShell {
                 div()
                     .flex_1()
                     .min_w(px(0.))
+                    // Select sets no cursor itself, so the wrapper supplies it.
+                    .cursor_pointer()
                     .children(self.section_select.clone().map(|state| {
                         Select::new(&state)
                             .placeholder("Move to section")
@@ -1750,7 +1755,7 @@ impl AppShell {
                         .items_center()
                         .child(div().flex_1().child(Input::new(&self.subtask_input)))
                         .child(
-                            Button::new("add-subtask")
+                            button("add-subtask")
                                 .icon(IconName::Plus)
                                 .label("Add")
                                 .compact()
@@ -1768,7 +1773,7 @@ impl AppShell {
                         .items_center()
                         .child(div().flex_1().child(Input::new(&self.comment_input)))
                         .child(
-                            Button::new("send-comment")
+                            button("send-comment")
                                 .icon(IconName::Send)
                                 .label("Send")
                                 .compact()
@@ -1825,7 +1830,7 @@ impl AppShell {
                     )
                     .child(div().flex_1())
                     .child(
-                        Button::new("close-drawer")
+                        button("close-drawer")
                             .icon(IconName::X)
                             .compact()
                             .tooltip("Close")
@@ -1897,7 +1902,7 @@ impl AppShell {
                     .child(Label::new(message).text_sm().text_color(muted))
                     .child(Input::new(&self.pat_input))
                     .child(
-                        Button::new("connect")
+                        button("connect")
                             .primary()
                             .label(if self.connecting {
                                 "Connecting..."
@@ -1935,7 +1940,7 @@ impl AppShell {
                 let gid = project.gid.clone();
                 let active = !self.show_inbox
                     && self.active_container.as_deref() == Some(project.gid.as_str());
-                SidebarMenuItem::new(project.name.clone())
+                sidebar_item(project.name.clone())
                     .icon(IconName::Hash)
                     .active(active)
                     .on_click(
@@ -1984,7 +1989,7 @@ impl AppShell {
             .child(
                 SidebarGroup::<SidebarMenu>::new("Work").child(
                     SidebarMenu::new().child(
-                        SidebarMenuItem::new("Inbox")
+                        sidebar_item("Inbox")
                             .icon(IconName::Inbox)
                             .active(self.show_inbox)
                             .suffix(move |_window: &mut Window, cx: &mut App| {
@@ -2046,6 +2051,8 @@ impl AppShell {
                     .px_4()
                     .gap_3()
                     .items_center()
+                    .border_b_1()
+                    .border_color(cx.theme().border)
                     .child(
                         Icon::new(IconName::ChevronDown)
                             .w(px(13.))
@@ -2087,6 +2094,7 @@ impl AppShell {
         let danger = cx.theme().danger;
         let accent = cx.theme().accent;
         let chip_bg = cx.theme().secondary;
+        let border = cx.theme().border;
         let selected = self.selected_task.as_deref() == Some(task.gid.as_str());
         let due = due_text(task);
         let overdue = task.overdue;
@@ -2105,7 +2113,11 @@ impl AppShell {
             .px_4()
             .gap_3()
             .items_center()
-            .rounded_md();
+            // A hairline per row, so a long list reads as rows and not as one
+            // block of text.
+            .border_b_1()
+            .border_color(border)
+            .cursor_pointer();
         if selected {
             row = row.bg(accent);
         }
@@ -2122,7 +2134,7 @@ impl AppShell {
             move |this, _, window, cx| this.open_task(gid.clone(), window, cx)
         }))
         .child(
-            Checkbox::new(ElementId::Name(format!("check-{}", task.gid).into()))
+            checkbox(ElementId::Name(format!("check-{}", task.gid).into()))
                 .checked(completed)
                 .on_change(cx.listener(move |this, checked, _, _| {
                     this.send(CoreCommand::ToggleTaskComplete {
@@ -2306,11 +2318,12 @@ impl AppShell {
             .rounded_md()
             .bg(card_bg)
             .border_1()
-            .border_color(border);
+            .border_color(border)
+            .cursor_pointer();
 
         card = card
             .child(
-                Checkbox::new(ElementId::Name(format!("card-check-{}", task.gid).into()))
+                checkbox(ElementId::Name(format!("card-check-{}", task.gid).into()))
                     .checked(completed)
                     .on_change(cx.listener(move |this, checked, _, _| {
                         this.send(CoreCommand::ToggleTaskComplete {
@@ -2470,7 +2483,7 @@ impl AppShell {
 
         let action = if showing_activity {
             (unread > 0).then(|| {
-                Button::new("mark-all-read")
+                button("mark-all-read")
                     .icon(IconName::CheckCheck)
                     .label("Mark all read")
                     .compact()
@@ -2479,7 +2492,7 @@ impl AppShell {
             })
         } else {
             (system_total > 0).then(|| {
-                Button::new("clear-inbox")
+                button("clear-inbox")
                     .icon(IconName::Trash)
                     .label("Clear all")
                     .compact()
@@ -2508,7 +2521,7 @@ impl AppShell {
             (InboxSource::Activity, "Activity", activity_total),
             (InboxSource::System, "System", system_total),
         ] {
-            let mut button = Button::new(ElementId::Name(format!("inbox-source-{label}").into()))
+            let mut button = button(ElementId::Name(format!("inbox-source-{label}").into()))
                 .label(format!("{label} {count}"))
                 .compact();
             button = if self.inbox_source == target {
@@ -2528,10 +2541,9 @@ impl AppShell {
                 (InboxFilter::Inbox, "Inbox", unread),
                 (InboxFilter::Read, "Read", read),
             ] {
-                let mut button =
-                    Button::new(ElementId::Name(format!("inbox-filter-{label}").into()))
-                        .label(format!("{label} {count}"))
-                        .compact();
+                let mut button = button(ElementId::Name(format!("inbox-filter-{label}").into()))
+                    .label(format!("{label} {count}"))
+                    .compact();
                 button = if self.inbox_filter == target {
                     button.primary()
                 } else {
@@ -2668,6 +2680,7 @@ impl AppShell {
             .px_2()
             .py_3()
             .rounded_md()
+            .cursor_pointer()
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.mark_inbox_item_read(gid.clone(), cx);
             }))
@@ -2759,7 +2772,7 @@ impl AppShell {
             )
             .child(div().flex_1())
             .child(
-                Button::new("refresh")
+                button("refresh")
                     .icon(IconName::RefreshCw)
                     .compact()
                     .loading(self.syncing)
@@ -2779,7 +2792,7 @@ impl AppShell {
                     })),
             )
             .child(
-                Button::new("open-palette")
+                button("open-palette")
                     .icon(IconName::Search)
                     .label("Search")
                     .compact()
@@ -2789,7 +2802,7 @@ impl AppShell {
             .child(
                 // One control: the icon is the mode it switches to, the tooltip
                 // names it, and the click flips the mode.
-                Button::new("view-toggle")
+                button("view-toggle")
                     .icon(match self.view_mode {
                         ViewMode::List => IconName::Kanban,
                         ViewMode::Board => IconName::List,
@@ -3216,6 +3229,24 @@ fn avatar(name: &str, size: f32, background: Hsla, foreground: Hsla) -> AnyEleme
 /// The date to show for a task, preferring due_on and falling back to the date
 /// part of due_at, so the list, the board and the drawer cannot disagree about
 /// a task that carries a due time.
+/// A button that shows the hand cursor.
+///
+/// The component default is the arrow; this shell uses a pointer for everything
+/// clickable, which is what makes an affordance readable before the click.
+fn button(id: impl Into<ElementId>) -> Button {
+    gpui_kit::component::button::Button::new(id).cursor_pointer()
+}
+
+/// A checkbox that shows the hand cursor, same reason as the button helper.
+fn checkbox(id: impl Into<ElementId>) -> Checkbox {
+    gpui_kit::component::checkbox::Checkbox::new(id).cursor_pointer()
+}
+
+/// A sidebar row that shows the hand cursor, same reason as the button helper.
+fn sidebar_item(label: impl Into<SharedString>) -> SidebarMenuItem {
+    gpui_kit::component::sidebar::SidebarMenuItem::new(label).cursor_pointer()
+}
+
 fn due_label(due_on: Option<&str>, due_at: Option<&str>) -> Option<String> {
     due_on
         .filter(|value| !value.is_empty())

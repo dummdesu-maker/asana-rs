@@ -4,5 +4,6 @@
 
 mod app;
 pub mod search;
+pub mod theme;
 
 pub use app::AppShell;

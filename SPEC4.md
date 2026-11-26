@@ -431,6 +431,14 @@ Field status, stated honestly:
 
 ### 5.2 Shell layout and responsibilities (as built)
 
+**Theme.** Catppuccin Macchiato, applied in `theme.rs` right after the component
+layer initialises: the library's dark theme is selected first, then every colour
+token the widgets read is replaced from the palette (base, mantle, crust, text,
+subtext, surface, blue/teal/green/yellow/peach/red). Sidebar and status bar use
+mantle and crust, the drawer and popovers use mantle, selected rows use surface1
+with a blue accent border, and the list hairlines use surface1 so they read as
+separators against the base background.
+
 **Sidebar.** Workspace avatar and name; Inbox with an unread badge; the project
 list with an active highlight and a sync dot. A workspace switcher is
 **[DEFERRED]**, and My Tasks is **[DEFERRED]** (the core command remains).
@@ -442,9 +450,10 @@ Search, and one view toggle: its icon and tooltip name the mode it switches to
 
 **List view.** `v_virtual_list` with 46 px rows: a 16 px horizontal inset, a
 checkbox, a title capped at 460 px and truncated, a calendar chip that turns red
-when overdue, a subtask-count chip and the assignee's initial. Section headers are
-40 px with a chevron and a count; they are not collapsible (**[DEFERRED]**). The
-whole row opens the drawer.
+when overdue, a subtask-count chip and the assignee's initial. Each row and each
+section header carries a one-pixel hairline, so a long list reads as rows instead
+of a block of text. Section headers are 40 px with a chevron and a count; they are
+not collapsible (**[DEFERRED]**). The whole row opens the drawer.
 
 **Board view.** One column per section plus a "No section" column, each with a
 name and count header and card shells. Column width is derived from the window and
@@ -513,14 +522,18 @@ and view mode.
 - Palette entries update on create, update, delete and temp-id replacement.
 - Errors surface as a toast, an Inbox entry and, for warnings and errors only, a
   line in the status footer that clears on the next successful refresh.
+- Every clickable surface shows the hand cursor: buttons, checkboxes, sidebar
+  rows, task rows, board cards, palette hits and Inbox rows. The component default
+  is the arrow, so the shell routes those constructors through small helpers in
+  `app.rs`.
 
 ---
 
 ## 6. Acceptance gates
 
 These are the checks that must pass before a milestone is called done. They
-describe the current, runnable suite (77 tests: 23 transport, 17
-cache/optimistic/sync, 14 engine, 19 shell, 4 ranking), not an aspiration.
+describe the current, runnable suite (78 tests: 23 transport, 17
+cache/optimistic/sync, 14 engine, 20 shell, 4 ranking), not an aspiration.
 
 **Milestone 1 - transport.**
 
@@ -551,7 +564,8 @@ cache/optimistic/sync, 14 engine, 19 shell, 4 ranking), not an aspiration.
   stale container payload drop, drawer open and close rules, both Inbox sides
   (server rows and the System log), marking one and all read, palette open and
   Enter, an unlisted task never becoming a row, a posted comment rendering once,
-  switching tasks without unmounting the drawer, and the single view toggle.
+  switching tasks without unmounting the drawer, the single view toggle, and the
+  Catppuccin Macchiato tokens.
 - The application builds with `cargo build -p asana-app`.
 - The benchmark procedure in 1.1 reports within the budgets on the reference
   machine.

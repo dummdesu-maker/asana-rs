@@ -26,12 +26,12 @@ polish/docs.
 |---|---|---|
 | Format | `cargo fmt --check` | clean |
 | Lints | `cargo clippy --workspace --all-targets -- -D warnings` | clean |
-| Tests | `cargo test --workspace` | 77 passed, 0 failed |
+| Tests | `cargo test --workspace` | 78 passed, 0 failed |
 | Build | `cargo build -p asana-app` | clean |
 | CLI | `asana-rs --print-db-path` | resolves the cache path |
 | Docs | no citation of a deleted spec, no broken code span | clean |
 
-Suite split: 23 transport, 17 cache/optimistic/sync, 14 engine, 19 shell, 4
+Suite split: 23 transport, 17 cache/optimistic/sync, 14 engine, 20 shell, 4
 ranking.
 
 ---
@@ -186,6 +186,18 @@ copy-paste section banners are gone.
 The container kind is stored with its gid; a My Tasks section move is refused
 before mutating; event drops warn and the channel is roomier; the suite gains
 echo, expired-token, Retry-After, palette-Enter and view-mode coverage.
+
+### Sixth pass — theme, separators, cursors
+
+The shell now ships Catppuccin Macchiato (`theme.rs`), applied over the component
+layer's dark theme: base/mantle/crust surfaces, text and subtext foregrounds,
+surface hairlines for list separators, blue as the interactive accent with
+sapphire and lavender for hover and active states, and the semantic red, yellow,
+green and sky for danger, warning, success and info. Row and section-header
+hairlines use that border token. Clickable components (buttons, checkboxes,
+sidebar rows) are routed through helpers that add the hand cursor, and rows,
+cards, palette hits and Inbox rows call it directly: the library defaults to the
+arrow. Test: `the_theme_is_catppuccin_macchiato`.
 
 ### Fifth pass — drawer switching
 

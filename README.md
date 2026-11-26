@@ -8,8 +8,8 @@ Tokio and reqwest for the API. One binary, no webview, no Node runtime.
 Working: PAT sign-in (OS keychain), project navigation, cached list and board
 views, detail drawer (title, notes, assignee, section, due date), subtasks,
 comments, optimistic writes with rollback, 60 s delta sync with jitter, an Inbox
-with Asana's notifications (Activity) plus the app's own notices (System), and a
-searchable offline cache that survives restarts. Esc closes the palette or
+with Asana's notifications (Activity) plus the app's own notices (System), a
+Catppuccin Macchiato theme, and a searchable offline cache that survives restarts. Esc closes the palette or
 drawer, Cmd/Ctrl+K opens the palette, and Enter signs in, adds a subtask, posts a
 comment or opens the palette's best hit.
 
@@ -69,7 +69,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ~~~
 
-77 tests (23 transport, 17 cache/optimistic/sync, 14 engine, 19 shell, 4 ranking),
+78 tests (23 transport, 17 cache/optimistic/sync, 14 engine, 20 shell, 4 ranking),
 all without a keychain or network.
 
 ## Benchmark

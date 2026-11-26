@@ -1017,3 +1017,20 @@ fn the_view_toggle_flips_between_list_and_board(cx: &mut TestAppContext) {
     })
     .expect("render the board with a drawer");
 }
+
+/// The shell ships Catppuccin Macchiato, not the library default palette.
+#[gpui_kit::test]
+fn the_theme_is_catppuccin_macchiato(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        asana_app::theme::apply(cx);
+        let theme = gpui_kit::component::Theme::global(cx);
+        assert!(theme.is_dark(), "Macchiato is the dark side of the palette");
+        assert_eq!(theme.background, gpui_kit::rgb(0x24273a).into());
+        assert_eq!(theme.foreground, gpui_kit::rgb(0xcad3f5).into());
+        assert_eq!(theme.border, gpui_kit::rgb(0x494d64).into());
+        assert_eq!(theme.sidebar, gpui_kit::rgb(0x1e2030).into());
+        assert_eq!(theme.primary, gpui_kit::rgb(0x8aadf4).into());
+        assert_eq!(theme.colors.list_active, gpui_kit::rgb(0x494d64).into());
+    });
+}
