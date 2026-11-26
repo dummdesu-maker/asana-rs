@@ -372,6 +372,49 @@ fn toasts_land_in_the_inbox(cx: &mut TestAppContext) {
     .expect("render the inbox");
 }
 
+/// A response for a container the user already left must not replace the
+/// visible rows or close the drawer; that is what made the pane jump while
+/// requests were still in flight.
+#[gpui_kit::test]
+fn a_payload_for_another_container_is_ignored(cx: &mut TestAppContext) {
+    let (window, shell) = open_shell(cx, fake_core());
+    apply(
+        cx,
+        window,
+        &shell,
+        CoreEvent::SnapshotLoaded {
+            workspaces: Vec::new(),
+            active_workspace_gid: None,
+            projects: Vec::new(),
+            users: Vec::new(),
+            active_container_gid: Some("p1".into()),
+            view_id: 1,
+            sections: Vec::new(),
+            tasks: vec![task("t1", "Ship it")],
+            searchable_tasks: Vec::new(),
+            view_mode: ViewMode::List,
+        },
+    );
+    apply(
+        cx,
+        window,
+        &shell,
+        CoreEvent::ViewTasksLoaded {
+            view_id: 2,
+            container_gid: "p2".into(),
+            sections: Vec::new(),
+            tasks: vec![task("stale", "Other project task")],
+            from_cache: false,
+        },
+    );
+
+    assert_eq!(
+        shell.update(cx, |view, _| view.task_names()),
+        vec!["Ship it".to_string()],
+        "a stale container payload must not replace the list"
+    );
+}
+
 #[gpui_kit::test]
 fn palette_opens_and_closes(cx: &mut TestAppContext) {
     let (window, shell) = open_shell(cx, fake_core());

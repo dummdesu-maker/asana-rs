@@ -114,6 +114,7 @@ pub struct AppShell {
     notifications: Vec<NotificationEntry>,
     unread_notifications: usize,
     show_inbox: bool,
+    bootstrapped: bool,
     _pump: Task<()>,
 }
 
@@ -197,6 +198,7 @@ impl AppShell {
             notifications: Vec::new(),
             unread_notifications: 0,
             show_inbox: false,
+            bootstrapped: false,
             _activation: Some(activation),
             _pump: pump,
         }
@@ -277,12 +279,17 @@ impl AppShell {
         let _ = self.core.commands.send(command);
     }
 
-    fn apply(&mut self, event: CoreEvent, cx: &mut Context<Self>) {
+    fn apply(&mut self, event: CoreEvent, _cx: &mut Context<Self>) {
         match event {
             CoreEvent::AuthRequired { reason } => {
                 self.authenticated = false;
                 self.connecting = false;
                 self.pat_error = reason;
+                self.bootstrapped = false;
+                self.show_inbox = false;
+                self.selected_task = None;
+                self.pending_detail = None;
+                self.detail = None;
             }
             CoreEvent::AuthSucceeded { me: _ } => {
                 self.authenticated = true;
@@ -305,12 +312,18 @@ impl AppShell {
                 self.users = users;
                 self.active_workspace = active_workspace_gid;
                 self.projects = projects;
-                self.active_container = active_container_gid;
-                self.view_id = view_id;
-                self.sections = sections;
-                self.tasks = tasks;
-                self.view_mode = view_mode;
                 self.search_index = searchable_tasks;
+                // Only the first snapshot decides where the user is and how the
+                // pane is rendered; later ones must not yank the pane back to the
+                // persisted container or view mode mid-interaction.
+                if !self.bootstrapped {
+                    self.bootstrapped = true;
+                    self.active_container = active_container_gid;
+                    self.view_id = view_id;
+                    self.sections = sections;
+                    self.tasks = tasks;
+                    self.view_mode = view_mode;
+                }
                 self.rebuild_rows();
                 #[cfg(debug_assertions)]
                 if self.selected_task.is_none()
@@ -339,12 +352,14 @@ impl AppShell {
                 if view_id < self.view_id {
                     return;
                 }
-                if self.active_container.as_deref() != Some(container_gid.as_str()) {
-                    self.active_container = Some(container_gid);
-                    // The drawer belongs to the container that was on screen;
-                    // keeping it open would show a task the list no longer has.
-                    self.close_drawer(cx);
+                // A response for a container the user has left must not rebind the
+                // pane, close the drawer, or replace the visible rows.
+                if let Some(active) = &self.active_container
+                    && active != &container_gid
+                {
+                    return;
                 }
+                self.active_container = Some(container_gid);
                 self.view_id = view_id;
                 self.sections = sections;
                 self.tasks = tasks;
@@ -501,13 +516,29 @@ impl AppShell {
             rows.push(Row::Task(task.clone()));
         }
 
+        let unchanged = self.rows.len() == rows.len()
+            && self
+                .rows
+                .iter()
+                .zip(rows.iter())
+                .all(|(old, new)| match (old, new) {
+                    (Row::Section { gid: a, name: b }, Row::Section { gid: c, name: d }) => {
+                        a == c && b == d
+                    }
+                    (Row::Task(a), Row::Task(b)) => a == b,
+                    _ => false,
+                });
+        if unchanged {
+            return;
+        }
+
         self.row_sizes = Rc::new(
             rows.iter()
                 .map(|row| Size {
                     width: px(1200.),
                     height: match row {
-                        Row::Section { .. } => px(36.),
-                        Row::Task(_) => px(40.),
+                        Row::Section { .. } => px(40.),
+                        Row::Task(_) => px(46.),
                     },
                 })
                 .collect(),
@@ -528,6 +559,7 @@ impl AppShell {
 
     fn select_project(&mut self, project_gid: String, cx: &mut Context<Self>) {
         self.show_inbox = false;
+        self.close_drawer(cx);
         self.view_id += 1;
         self.active_container = Some(project_gid.clone());
         self.send(CoreCommand::SelectProject {
@@ -542,6 +574,7 @@ impl AppShell {
             return;
         };
         self.show_inbox = false;
+        self.close_drawer(cx);
         self.view_id += 1;
         self.send(CoreCommand::SelectMyTasks {
             view_id: self.view_id,
@@ -1332,6 +1365,7 @@ impl AppShell {
                 .w(layout.drawer)
                 .flex_shrink_0()
                 .h_full()
+                .opacity(if self.syncing { 0.55 } else { 1.0 })
                 .gap_3()
                 .p_4()
                 .bg(popover)
@@ -1610,9 +1644,9 @@ impl AppShell {
                 h_flex()
                     .id(ElementId::Name(format!("section-{gid}").into()))
                     .w_full()
-                    .h(px(36.))
-                    .px_3()
-                    .gap_2()
+                    .h(px(40.))
+                    .px_4()
+                    .gap_3()
                     .items_center()
                     .child(
                         Icon::new(IconName::ChevronDown)
@@ -1669,9 +1703,9 @@ impl AppShell {
         let mut row = h_flex()
             .id(ElementId::Name(format!("task-{}", task.gid).into()))
             .w_full()
-            .h(px(40.))
-            .px_3()
-            .gap_2()
+            .h(px(46.))
+            .px_4()
+            .gap_3()
             .items_center()
             .rounded_md();
         if selected {
@@ -1692,7 +1726,9 @@ impl AppShell {
                     });
                 })),
         )
-        .child(div().flex_1().min_w(px(0.)).child(title))
+        // Cap the title so the row does not read as edge-to-edge justified, but
+        // stay shrinkable so narrow panes still truncate instead of overflowing.
+        .child(div().flex_1().max_w(px(460.)).min_w(px(0.)).child(title))
         .children(due.map(|due| due_chip(due, overdue, muted, danger, chip_bg)))
         .children(
             (task.num_subtasks > 0)
@@ -2105,8 +2141,16 @@ impl AppShell {
                 Button::new("refresh")
                     .icon(IconName::RefreshCw)
                     .compact()
-                    .tooltip("Refresh")
+                    .loading(self.syncing)
+                    .tooltip(if self.syncing {
+                        "Syncing..."
+                    } else {
+                        "Refresh"
+                    })
                     .on_click(cx.listener(|this, _, _, cx| {
+                        if this.syncing {
+                            return;
+                        }
                         this.send(CoreCommand::RefreshView {
                             view_id: this.view_id,
                         });
@@ -2143,9 +2187,20 @@ impl AppShell {
             ViewMode::Board => self.render_board(layout, cx),
         };
 
+        let activity = if self.syncing {
+            div()
+                .h(px(2.))
+                .w_full()
+                .bg(cx.theme().primary)
+                .into_any_element()
+        } else {
+            div().h(px(2.)).w_full().bg(border).into_any_element()
+        };
+
         v_flex()
             .size_full()
             .child(header)
+            .child(activity)
             .child(div().flex_1().overflow_hidden().child(body))
             .into_any_element()
     }
@@ -2231,6 +2286,7 @@ impl Render for AppShell {
                             }
                         }),
                     )
+                    .opacity(if self.syncing { 0.55 } else { 1.0 })
                     .child(body),
             )
             .children(drawer);
