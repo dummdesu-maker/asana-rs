@@ -415,6 +415,30 @@ fn a_payload_for_another_container_is_ignored(cx: &mut TestAppContext) {
     );
 }
 
+/// Archiving moves entries out of Activity and clears the badge.
+#[gpui_kit::test]
+fn archiving_all_notifications_moves_them_to_archive(cx: &mut TestAppContext) {
+    let (window, shell) = open_shell(cx, fake_core());
+    for message in ["could not save the task: invalid request", "phone home"] {
+        apply(
+            cx,
+            window,
+            &shell,
+            CoreEvent::Toast {
+                level: ToastLevel::Error,
+                message: message.into(),
+            },
+        );
+    }
+    assert_eq!(shell.update(cx, |view, _| view.notification_count()), 2);
+
+    shell.update(cx, |view, cx| view.select_inbox(cx));
+    shell.update(cx, |view, cx| view.archive_all_notifications(cx));
+
+    assert_eq!(shell.update(cx, |view, _| view.archived_notifications()), 2);
+    assert_eq!(shell.update(cx, |view, _| view.unread_notifications()), 0);
+}
+
 #[gpui_kit::test]
 fn palette_opens_and_closes(cx: &mut TestAppContext) {
     let (window, shell) = open_shell(cx, fake_core());

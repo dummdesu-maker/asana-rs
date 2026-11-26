@@ -86,7 +86,7 @@ while let Ok(event) = handle.events.recv().await { /* apply to the UI */ }
 ### Milestone 3 progress
 
 - `main.rs` boots the core thread, initializes GPUI Kit and opens the window.
-- `AppShell` pumps `CoreEvent`s on a GPUI task, filters stale selections by `view_id`, and renders three states: auth gate (PAT input + Connect), sidebar (workspace, My Tasks, projects) and a section-grouped task list with completion checkboxes.
+- `AppShell` pumps `CoreEvent`s on a GPUI task, filters stale selections by `view_id`, and renders three states: auth gate (PAT input + Connect), sidebar (workspace, Inbox, projects) and a section-grouped task list with completion checkboxes. The My Tasks entry was removed from the shell; `CoreCommand::SelectMyTasks` and the core's user-task-list support remain for the spec, but nothing in the UI selects that view.
 - `gpui-kit =0.11.0` compiles and links on this machine under the GNU toolchain; first build takes several minutes.
 - Virtualization (`v_virtual_list`), `#[gpui_kit::test]` UI state tests and `--bench-startup` all landed; the startup budget itself is still open (see below).
 
@@ -189,7 +189,8 @@ A rejected PAT logs `asana request failed error=Asana rejected the personal acce
 
 - **Board view**: List/Board buttons in the header switch the center pane; the choice is persisted (`CoreCommand::SaveViewMode`). Board mode renders one horizontally scrolling column per section plus a *No section* column, with cards showing title, due date, assignee and a completion checkbox; clicking a card opens the drawer.
 - **Moving cards**: the drawer has a *Section* `Select` driving `CoreCommand::MoveTaskToSection`. SPEC3 allows the section picker as the acceptance criterion; drag-and-drop is deliberately not implemented yet (GPUI's drag/drop API needs its own verification pass).
-- **Notifications**: core toasts surface in the status strip, through `window.push_notification`, and in the **Inbox** view (sidebar badge, newest first, `Clear` to reset). The inbox is session-scoped: it records what the core reported while the app was running (sync failures, rejected writes, connectivity), not Asana's server-side activity feed.
+- **Notifications**: core toasts surface in the status strip, through `window.push_notification`, and in the **Inbox**. The Inbox follows Asana's layout: a page title with `Clear all`, Activity/Archive tabs with counts, a `Sort: Newest` toolbar with the unread count, entries grouped under `Today` / `Yesterday` / a date, each with a level icon, a bold headline, an unread dot, an avatar, `Yesterday at 1:19pm`-style stamps and the full message, plus per-row archive and an `Archive all notifications` footer.
+- The inbox is session-scoped and records what the core reported while the app ran (sign-in, sync failures, rejected writes, connectivity). Asana has no public inbox endpoint, so server-side assignments and comments from teammates are not fetched.
 - **Outside click**: pressing the mouse on the list, board or sidebar closes the detail drawer; clicks inside the drawer, including its `Select` popups, leave it open.
 - **Rows**: list rows span the full pane width and the whole row is a click target, not just the title.
 - **Focus pause**: an activation observer sends `CoreCommand::SetWindowFocused`, so delta polling pauses while the window is unfocused and resumes on return.
