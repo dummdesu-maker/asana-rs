@@ -120,13 +120,14 @@ local scorer in `crates/asana-app/src/search.rs` (see 5.2).
 - The upstream document is vendored at a pinned commit with its SHA-256 and
   licence recorded in `specs/SOURCE.md`. The upstream licence is **MIT**.
 - `scripts/trim_oas.py` deterministically subsets the document: two runs are
-  byte-identical, and the trimmed copy has **37 paths and 108 components**
-  (81 schemas, 19 parameters, 6 responses, 2 security schemes), 11 tags and about
-  821 KB. Selection is per operation. The list is a development superset: the 17
-  operations the client calls today plus 21 its next features are expected to
+  byte-identical, and the trimmed copy has **40 paths and 113 components**
+  (86 schemas, 19 parameters, 6 responses, 2 security schemes), 12 tags and about
+  842 KB. Selection is per operation. The list is a development superset: the 17
+  operations the client calls today plus 24 its next features are expected to
   need, so a codegen run already covers project detail, section editing, task
   delete and duplicate, followers, dependencies, tags, favourites, comment
-  editing, project members, task counts and server typeahead. It also keeps the
+  editing, project members, task counts, server typeahead and the Notifications
+  API. It also keeps the
   security schemes the operations require and the tag definitions they are filed
   under, because a `$ref`-only closure drops both.
 - The trimmer refuses to write a document whose references do not resolve, whose
@@ -452,11 +453,14 @@ cannot post the same text again. It closes on Esc, the
 close button, and a mouse-down anywhere outside it; clicks inside the drawer,
 including its Select popups, leave it open.
 
-**Inbox.** Session-scoped notifications produced by the core (sign-in, sync
-failures, rejected writes, connectivity). Activity and Archive tabs, date groups,
-level icons, headline plus body, unread dot, per-row archive, "Archive all" and
-"Clear all". Asana has no public inbox endpoint, so server-side activity, mentions
-and bookmarks are **out of scope** for v1.
+**Inbox.** Today it lists session-scoped notices produced by the core (sign-in,
+sync failures, rejected writes, connectivity): Activity and Archive tabs, date
+groups, level icons, headline plus body, unread dot, per-row archive, "Archive
+all" and "Clear all". Asana's public Notifications API returns the real Inbox
+(`GET /users/{gid}/notifications?workspace=…` with `markRead`/`markUnread`,
+scopes `notifications:read` and `notifications:write`), and the vendored OAS
+keeps those endpoints; binding the pane to it is **[DEFERRED]** (section 7), so
+teammate activity does not appear yet.
 
 **Command palette.** An in-memory index of cached tasks, ranked by the local
 scorer in `search.rs` (prefix and word-start weighted). `component::command` is
@@ -551,6 +555,9 @@ current behaviour:
 - A `tokio::time::pause` variant of the 429 test: the real-clock test asserts the
   delay, but a paused clock cannot be used while an in-process HTTP exchange is
   pending without tripping reqwest's own timeout.
+- Binding the Inbox to the Notifications API: fetch by workspace, mark read and
+  unread, carry an unread badge, and map `story_resource_subtype` onto the local
+  category filter.
 
 ---
 
@@ -570,8 +577,13 @@ current behaviour:
   delete, comment edit/delete, custom fields, portfolios, goals, webhooks.**
 - **Code generation** from the trimmed OAS; hand-written models are the v1
   contract.
-- **Server-side inbox activity**: Asana exposes no such endpoint; the Inbox is
-  app-local.
+- **Server-side Inbox.** The Notifications API is public and the OAS keeps it
+  (`GET /users/{gid}/notifications`, `notifications/markRead`,
+  `notifications/markUnread`), but the shell still renders app-local notices.
+  What it returns: active, unarchived notifications for the authenticated user
+  only, newest first, with `story_resource_subtype`, `work_objects`, `story`,
+  `created_by`, `created_at` and `is_read`. What it does not: an archive
+  endpoint, or the browser-push preference matrix from the web settings.
 
 ---
 
@@ -631,9 +643,13 @@ Each correction is grounded in a measurement, the vendored OAS, or the code.
 
 - Pinned commit `466e40b476c01ed5e50543a5616bc83d136aba14`, SHA-256
   `48609ae9b7e203fc352cc47f72ac8804aba491ddf1409ec873480f2278ae6131`, 3.5 MB.
-- 37 paths and 108 components after trimming (81 schemas, 19 parameters, 6
-  responses, 2 security schemes), 11 tags, about 821 KB; byte-identical across
+- 40 paths and 113 components after trimming (86 schemas, 19 parameters, 6
+  responses, 2 security schemes), 12 tags, about 842 KB; byte-identical across
   runs. The keep list is a development superset, selected per operation.
+- The Notifications API is declared and public: `GET /users/{user_gid}/notifications`
+  (scope `notifications:read`, workspace required, newest-first, active and
+  unarchived, 50 per page) plus `markRead`/`markUnread`
+  (`notifications:write`, 1-50 gids, `failed_gids` in the response).
 - No `GET /users/me`; integer response keys; favorites endpoint exists; security
   requirements and root tags live outside the reference graph and must be copied
   explicitly; compact schemas do not declare `opt_fields` additions; MIT licence.

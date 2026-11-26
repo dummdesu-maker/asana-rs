@@ -92,8 +92,8 @@ under:
 python scripts/trim_oas.py specs/asana_oas.yaml specs/asana_oas.trimmed.yaml
 ~~~
 
-Output: **37 paths, 108 components** (81 schemas, 19 parameters, 6 responses, 2
-security schemes), **11 tags**, about 821 KB. Two runs are byte-identical.
+Output: **40 paths, 113 components** (86 schemas, 19 parameters, 6 responses, 2
+security schemes), **12 tags**, about 842 KB. Two runs are byte-identical.
 
 Selection is per operation, not per path, so an unused method never tags along
 with a used one. Keeping an extra operation costs nothing at runtime: the trimmed

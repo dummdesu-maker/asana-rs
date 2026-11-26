@@ -103,6 +103,7 @@ met.
 ## Notes
 
 - Asana has no `PATCH /tasks/{gid}` route; task updates use `PUT`.
-- Asana exposes no inbox endpoint; the Inbox lists app-local notifications from
-  the core, not teammate activity.
+- The Inbox currently shows app-local notices from the core. Asana's Notifications
+  API (`GET /users/{gid}/notifications` plus `markRead`/`markUnread`) is public
+  and the vendored OAS keeps it; binding the Inbox to it is not done yet.
 - Licence: MIT OR Apache-2.0.

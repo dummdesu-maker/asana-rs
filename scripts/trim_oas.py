@@ -81,6 +81,11 @@ KEEP_OPERATIONS = {
     "/workspaces/{workspace_gid}/tags": ("get", "post"),
     "/workspaces/{workspace_gid}/typeahead": ("get",),
     "/users/{user_gid}/favorites": ("get",),
+    # The Inbox: public since the Notifications API shipped. Not called yet, but
+    # this is the surface the app-local Inbox would be replaced with.
+    "/users/{user_gid}/notifications": ("get",),
+    "/users/{user_gid}/notifications/markRead": ("post",),
+    "/users/{user_gid}/notifications/markUnread": ("post",),
 }
 
 
