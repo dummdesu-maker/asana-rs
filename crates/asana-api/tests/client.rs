@@ -1,5 +1,7 @@
 //! Transport-level behaviour of `AsanaClient` (SPEC3 Milestone 1 gate).
 
+use std::time::Duration;
+
 use asana_api::{ApiError, AsanaClient, ContainerKind, SyncError};
 use serde_json::json;
 use wiremock::matchers::{body_json, method, path, query_param};
@@ -390,5 +392,62 @@ async fn updating_a_task_uses_put_and_only_sends_changed_fields() {
         requests[0].method,
         wiremock::http::Method::PUT,
         "Asana only routes PUT on /tasks/{{gid}}"
+    );
+}
+
+/// An expired token is answered with a 412 that carries the replacement, exactly
+/// like the initial handshake.
+#[tokio::test]
+async fn an_expired_token_is_answered_with_a_fresh_one() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/events"))
+        .and(query_param("sync", "stale"))
+        .respond_with(ResponseTemplate::new(412).set_body_json(json!({
+            "errors": [{ "message": "Sync token invalid or too old." }],
+            "sync": "fresh-token"
+        })))
+        .mount(&server)
+        .await;
+
+    match client(&server).get_events("777", Some("stale")).await {
+        Err(ApiError::Sync(SyncError::TokenExpired { fresh_token })) => {
+            assert_eq!(fresh_token, "fresh-token");
+        }
+        other => panic!("expected a replacement token, got {other:?}"),
+    }
+}
+
+/// Retry-After is honoured, not guessed: the retry waits as long as Asana asked.
+///
+/// Real time on purpose: a paused clock lets the runtime advance while the HTTP
+/// exchange is still pending, which trips reqwest's own timeout instead of
+/// testing the backoff.
+#[tokio::test]
+async fn a_429_waits_out_retry_after() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/users/me"))
+        .respond_with(
+            ResponseTemplate::new(429)
+                .insert_header("retry-after", "0.5")
+                .set_body_json(json!({ "errors": [{ "message": "slow down" }] })),
+        )
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/users/me"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "data": { "gid": "1" } })))
+        .mount(&server)
+        .await;
+
+    let started = tokio::time::Instant::now();
+    let me = client(&server).me().await.expect("retry succeeds");
+    assert_eq!(me.gid, "1");
+    assert!(
+        started.elapsed() >= Duration::from_millis(400),
+        "Retry-After was ignored: elapsed {:?}",
+        started.elapsed()
     );
 }

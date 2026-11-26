@@ -43,6 +43,16 @@ fn collect(rx: &async_channel::Receiver<CoreEvent>) -> Vec<CoreEvent> {
     events
 }
 
+async fn calls_to(server: &MockServer, path: &str) -> usize {
+    server
+        .received_requests()
+        .await
+        .expect("requests")
+        .iter()
+        .filter(|request| request.url.path() == path)
+        .count()
+}
+
 async fn event_calls(server: &MockServer) -> usize {
     server
         .received_requests()
@@ -375,6 +385,7 @@ async fn a_stale_sync_token_forces_a_full_recrawl() {
         .set_sync_token("p1", "ancient", 0)
         .expect("age the token");
 
+    let project_refreshes = calls_to(&server, "/projects/p1/tasks").await;
     engine.poll_once().await;
 
     assert_eq!(
@@ -385,6 +396,10 @@ async fn a_stale_sync_token_forces_a_full_recrawl() {
             .map(|(token, _)| token),
         Some("tok1".to_string()),
         "the recrawl must store a fresh token"
+    );
+    assert!(
+        calls_to(&server, "/projects/p1/tasks").await > project_refreshes,
+        "a stale token must recrawl the container, not only re-handshake"
     );
     let requests = server.received_requests().await.expect("requests");
     let event_calls = requests
@@ -573,6 +588,65 @@ async fn refocusing_does_not_poll_before_the_interval() {
     // The refresh just recorded a successful sync, so a refocus is too early.
     engine.handle(CoreCommand::SetWindowFocused(true)).await;
     assert_eq!(before, event_calls(&server).await);
+}
+
+/// Our own write comes back through /events. Applying it again would churn the
+/// list and re-open work the user already sees.
+#[tokio::test]
+async fn our_own_write_echo_is_not_reapplied() {
+    let server = MockServer::start().await;
+    mount_bootstrap(&server).await;
+    mount_initial_sync_token(&server, "tok1").await;
+
+    let written = json!({
+        "data": {
+            "gid": "t1",
+            "name": "Ship it",
+            "completed": true,
+            "modified_at": "2026-11-25T10:00:00.000Z",
+            "memberships": [{ "project": { "gid": "p1" }, "section": { "gid": "s1" } }]
+        }
+    });
+    Mock::given(method("PUT"))
+        .and(path("/tasks/t1"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(written.clone()))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/events"))
+        .and(query_param("sync", "tok1"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": [{ "action": "changed", "resource": { "gid": "t1", "resource_type": "task" } }],
+            "sync": "tok2",
+            "has_more": false
+        })))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/tasks/t1"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(written))
+        .mount(&server)
+        .await;
+
+    let (mut engine, rx) = engine(&server);
+    bootstrap_into_project(&mut engine, &rx).await;
+
+    engine
+        .handle(CoreCommand::ToggleTaskComplete {
+            task_gid: "t1".into(),
+            completed: true,
+        })
+        .await;
+    collect(&rx);
+
+    engine.poll_once().await;
+    let events = collect(&rx);
+    assert!(
+        !events
+            .iter()
+            .any(|event| matches!(event, CoreEvent::TaskUpdated { .. })),
+        "the echo of our own write must not re-emit the task"
+    );
 }
 
 /// Posting a comment: the feed must end with the server copy alone, not the

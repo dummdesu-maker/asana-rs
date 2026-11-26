@@ -350,6 +350,24 @@ impl AppShell {
             .collect()
     }
 
+    /// Opens the palette (UI tests only).
+    #[doc(hidden)]
+    pub fn show_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_palette(window, cx);
+    }
+
+    /// Opens the best palette hit, exactly as Enter does (UI tests only).
+    #[doc(hidden)]
+    pub fn submit_palette_top(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.run_pending_submit(PendingSubmit::PaletteTop, window, cx);
+    }
+
+    /// Current center-pane mode (UI tests only).
+    #[doc(hidden)]
+    pub fn view_mode(&self) -> ViewMode {
+        self.view_mode
+    }
+
     /// Whether the command palette is open.
     pub fn palette_open(&self) -> bool {
         self.palette_open

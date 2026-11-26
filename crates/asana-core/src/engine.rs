@@ -156,8 +156,16 @@ impl Engine {
     // ------------------------------------------------------------- plumbing
 
     fn emit(&self, event: CoreEvent) {
-        if self.events.try_send(event).is_err() {
-            tracing::debug!("event channel full or closed; dropping event");
+        let Err(err) = self.events.try_send(event) else {
+            return;
+        };
+        // This runs on the core thread, which must not block or the poll stops,
+        // so a full channel means the event is lost. Say so loudly: the UI is
+        // then starving and that is worth seeing in the log.
+        if err.is_full() {
+            tracing::warn!("event channel is full; dropping an event");
+        } else {
+            tracing::debug!("event channel closed; dropping an event");
         }
     }
 
@@ -358,11 +366,24 @@ impl Engine {
             });
 
         if let Some(gid) = self.db.setting("active_container_gid").ok().flatten() {
-            let is_project = self
+            // The kind is stored with the gid. Caches written before that only
+            // carry the gid, so fall back to the project list rather than
+            // assuming a user task list for an id the cache has not seen yet.
+            let is_project = match self
                 .db
-                .projects(self.workspace_gid.as_deref().unwrap_or_default())
-                .map(|projects| projects.iter().any(|project| project.gid == gid))
-                .unwrap_or(false);
+                .setting("active_container_kind")
+                .ok()
+                .flatten()
+                .as_deref()
+            {
+                Some("project") => true,
+                Some("user_task_list") => false,
+                _ => self
+                    .db
+                    .projects(self.workspace_gid.as_deref().unwrap_or_default())
+                    .map(|projects| projects.iter().any(|project| project.gid == gid))
+                    .unwrap_or(false),
+            };
             self.container = Some(if is_project {
                 Container::Project { gid }
             } else {
@@ -540,6 +561,7 @@ impl Engine {
             gid: project_gid.clone(),
         });
         let _ = self.db.set_setting("active_container_gid", &project_gid);
+        let _ = self.db.set_setting("active_container_kind", "project");
 
         self.emit(CoreEvent::ViewTasksLoaded {
             view_id: self.view_id,
@@ -590,6 +612,9 @@ impl Engine {
             .flatten();
         if let Some(gid) = cached.clone() {
             self.container = Some(Container::UserTaskList { gid });
+            let _ = self
+                .db
+                .set_setting("active_container_kind", "user_task_list");
             self.emit(CoreEvent::ViewTasksLoaded {
                 view_id: self.view_id,
                 container_gid: cached.unwrap_or_default(),
@@ -605,6 +630,9 @@ impl Engine {
                     .db
                     .set_setting(&utl_setting_key(&workspace_gid), &task_list.gid);
                 let _ = self.db.set_setting("active_container_gid", &task_list.gid);
+                let _ = self
+                    .db
+                    .set_setting("active_container_kind", "user_task_list");
                 self.container = Some(Container::UserTaskList {
                     gid: task_list.gid.clone(),
                 });
@@ -1026,6 +1054,20 @@ impl Engine {
         task_gid: String,
         target_section_gid: String,
     ) {
+        // My Tasks has no sections, so the request would be rejected after the
+        // optimistic write and force a visible rollback. Say no up front.
+        let target_project = match &self.container {
+            Some(Container::Project { gid }) => gid.clone(),
+            Some(Container::UserTaskList { .. }) => {
+                self.toast(
+                    ToastLevel::Warning,
+                    "My Tasks has no sections to move a task into",
+                );
+                return;
+            }
+            None => return,
+        };
+
         let previous = self.db.membership(&task_gid, &container_gid).ok().flatten();
         let inverse = InverseOp::RestoreMembership {
             task_gid: task_gid.clone(),
@@ -1054,12 +1096,6 @@ impl Engine {
         let op_id = self.queue.enqueue(&task_gid, inverse.clone());
         self.emit_task_updated(&task_gid);
 
-        let (kind, target_project) = match &self.container {
-            Some(Container::Project { gid }) => (ContainerKind::Project, gid.clone()),
-            Some(Container::UserTaskList { .. }) => (ContainerKind::UserTaskList, String::new()),
-            None => return,
-        };
-
         let client = match self.client().await {
             Ok(client) => client,
             Err(err) => {
@@ -1079,7 +1115,7 @@ impl Engine {
         match client
             .move_task_to_section(
                 &task_gid,
-                kind,
+                ContainerKind::Project,
                 &container_gid,
                 &target_project,
                 &target_section_gid,
@@ -1481,7 +1517,8 @@ impl CoreHandle {
 /// Spawns the dedicated core thread and its Tokio runtime.
 pub fn spawn(config: EngineConfig, store: Arc<dyn TokenStore>) -> std::io::Result<CoreHandle> {
     let (command_tx, mut command_rx) = tokio::sync::mpsc::unbounded_channel();
-    let (event_tx, event_rx) = async_channel::bounded(1024);
+    // Room for a burst of per-task events while the UI thread is busy painting.
+    let (event_tx, event_rx) = async_channel::bounded(4096);
 
     let thread = std::thread::Builder::new()
         .name("asana-core".to_string())

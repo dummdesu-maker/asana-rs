@@ -2,8 +2,8 @@
 
 use asana_app::AppShell;
 use asana_core::{
-    CoreEvent, CoreHandle, SectionSummary, StoryItem, TaskDetail, TaskListItem, ToastLevel,
-    UserSummary, ViewMode,
+    CoreEvent, CoreHandle, SearchTaskEntry, SectionSummary, StoryItem, TaskDetail, TaskListItem,
+    ToastLevel, UserSummary, ViewMode,
 };
 use gpui_kit::{
     AppContext as _, Bounds, Entity, Point, Size, TestAppContext, WindowBounds, WindowHandle,
@@ -184,6 +184,11 @@ fn toasts_and_mode_changes_are_applied(cx: &mut TestAppContext) {
             searchable_tasks: Vec::new(),
             view_mode: ViewMode::Board,
         },
+    );
+    assert_eq!(
+        shell.update(cx, |view, _| view.view_mode()),
+        ViewMode::Board,
+        "the snapshot's view mode must be adopted"
     );
 
     // Rendering after the events must not panic.
@@ -442,29 +447,58 @@ fn archiving_all_notifications_moves_them_to_archive(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn palette_opens_and_closes(cx: &mut TestAppContext) {
     let (window, shell) = open_shell(cx, fake_core());
-    shell.update(cx, |view, cx| {
-        view.handle_event(
-            CoreEvent::SnapshotLoaded {
-                workspaces: Vec::new(),
-                active_workspace_gid: None,
-                projects: Vec::new(),
-                users: Vec::new(),
-                active_container_gid: None,
-                view_id: 0,
-                sections: Vec::new(),
-                tasks: Vec::new(),
-                searchable_tasks: Vec::new(),
-                view_mode: ViewMode::List,
-            },
-            cx,
-        );
-    });
+    assert!(!shell.update(cx, |view, _| view.palette_open()));
+
     cx.update_window(window.into(), |_, window, cx| {
+        shell.update(cx, |view, cx| view.show_palette(window, cx));
         shell.update(cx, |_view, cx| cx.notify());
         window.refresh();
     })
-    .expect("render palette state");
-    assert!(!shell.update(cx, |view, _| view.palette_open()));
+    .expect("render the open palette");
+    assert!(shell.update(cx, |view, _| view.palette_open()));
+}
+
+/// Enter opens the best hit for the query, which is the keyboard path the palette
+/// needs to be usable at all.
+#[gpui_kit::test]
+fn enter_opens_the_best_palette_hit(cx: &mut TestAppContext) {
+    let (window, shell) = open_shell(cx, fake_core());
+    apply(
+        cx,
+        window,
+        &shell,
+        CoreEvent::SnapshotLoaded {
+            workspaces: Vec::new(),
+            active_workspace_gid: None,
+            projects: Vec::new(),
+            users: Vec::new(),
+            active_container_gid: None,
+            view_id: 0,
+            sections: Vec::new(),
+            tasks: Vec::new(),
+            searchable_tasks: vec![SearchTaskEntry {
+                gid: "t1".into(),
+                name: "Ship it".into(),
+                project_name: Some("Roadmap".into()),
+                completed: false,
+            }],
+            view_mode: ViewMode::List,
+        },
+    );
+
+    cx.update_window(window.into(), |_, window, cx| {
+        shell.update(cx, |view, cx| {
+            view.show_palette(window, cx);
+            view.submit_palette_top(window, cx);
+            assert!(!view.palette_open(), "choosing a hit closes the palette");
+            assert_eq!(
+                view.selected_task(),
+                Some("t1"),
+                "Enter must open the task's drawer"
+            );
+        })
+    })
+    .expect("submit the palette");
 }
 #[gpui_kit::test]
 fn failed_sign_in_always_leaves_the_connecting_state(cx: &mut TestAppContext) {
