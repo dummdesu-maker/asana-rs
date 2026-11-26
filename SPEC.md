@@ -1,4 +1,4 @@
-> **Superseded.** This is the original draft spec, kept for history. The authoritative design document is [SPEC3.md](SPEC3.md); do not implement from this file.
+> **Superseded.** This is the original draft spec, kept for history. The authoritative design document is [SPEC4.md](SPEC4.md); do not implement from this file.
 # Project Specification: `asana-rs` (Native Rust Asana Client with GPUI)
 
 ## 1. Objective & Non-Negotiables

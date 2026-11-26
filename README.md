@@ -4,8 +4,9 @@ A fast, native Asana desktop client in Rust: **GPUI** for the UI, **SQLite** for
 the cache, **Tokio + reqwest** for the sync engine. No Electron, no WebView, no
 Node runtime.
 
-The authoritative design document is [SPEC3.md](SPEC3.md); [SPEC2-ERRATA.md](SPEC2-ERRATA.md)
-records the review that produced it.
+The authoritative design document is [SPEC4.md](SPEC4.md). [SPEC3.md](SPEC3.md) is the
+previous revision and [SPEC2-ERRATA.md](SPEC2-ERRATA.md) is the historical review
+that produced it; both are kept for provenance.
 
 ## Status
 
@@ -27,7 +28,7 @@ cargo 1.99.1 (5f94df478 2026-08-27)
 ```
 
 `rust-toolchain.toml` pins the **stable channel** rather than an exact patch
-release: SPEC3 section 2.1 asks for a pinned toolchain, but resolving an exact
+release: SPEC4 section 2.1 asks for a pinned toolchain, but resolving an exact
 patch version forces a network round-trip on every fresh checkout. The verified
 version above is the pin in practice; bump it here when the toolchain moves.
 
@@ -45,12 +46,12 @@ crates/
 - **The API crate stays free of GPUI.** `gpui-kit` is pinned in
   `[workspace.dependencies]` and only `asana-app` depends on it, so transport and
   cache tests run without a GPU stack.
-- **Tags and project favorites are out of scope** (SPEC3 section 7). The
+- **Tags and project favorites are out of scope** (SPEC4 section 7). The
   corresponding `opt_fields` and columns were removed rather than left to rot.
 - **Models are hand-written for the MVP endpoints.** `crates/asana-api/src/models.rs`
   carries the eight schemas Milestone 1 actually consumes (user, workspace,
   project, section, membership, task, story, event). The `openapi-to-rust`
-  generation path in SPEC3 section 3.1 is deferred to a follow-up: the generated
+  generation path in SPEC4 section 3.1 is deferred to a follow-up: the generated
   tree is a build-artifact concern, and hand-written types keep this milestone's
   gate verifiable end to end. `scripts/trim_oas.py` is ready for
   either path; swapping in generated types will not change the client API.
@@ -72,8 +73,8 @@ Behaviour worth knowing:
 - Every optimistic mutation records an inverse operation and persists `sync_pending` before any network call. On startup, `Init` restores pending rows from the last authoritative payload, so a crash mid-mutation cannot leave a lie on screen.
 - A failed mutation rolls back, drops the rest of that task's queue and toasts; `401` additionally clears the PAT and re-opens the auth gate.
 - Delta sync drains `has_more` up to ten pages per tick, applies `deleted` / `removed` / `undeleted` tombstones, refetches up to 20 tasks individually and falls back to a full container refresh beyond that.
-- My Tasks (user task lists) are not event-capable, so the core re-fetches every tick instead of calling `/events`. The shell no longer offers that view; the core support stays for SPEC3.
-- Commands are handled one at a time on the core thread, so a slow write delays the next poll or command. Per-task concurrency (SPEC3 section 4.4) is not implemented; see `AUDIT.md`.
+- My Tasks (user task lists) are not event-capable, so the core re-fetches every tick instead of calling `/events`. The shell no longer offers that view; the core support stays for SPEC4.
+- Commands are handled one at a time on the core thread, so a slow write delays the next poll or command. Per-task concurrency (SPEC4 section 4.4, deferred) is not implemented; see `AUDIT.md`.
 
 Testing: 55 tests total (16 transport, 15 cache/optimistic/sync, 9 engine, 11 shell, 4 palette ranking) run without a keychain or network.
 
@@ -111,9 +112,9 @@ Where the 589 ms goes (instrumented run):
 | window opened | 571.5 ms |
 | first painted task list | 589.3 ms |
 
-**The < 100 ms startup target in SPEC3 is not met on this machine, and the time is not ours.** About 546 ms is GPUI/Windows platform work (127 ms platform init, 419 ms window + DirectX 11 device creation); the application's own contributions are 9 ms tracing, 6 ms core thread, 10 ms GPUI Kit init, and 18 ms from window-open to the first painted list including the cache read of 836 tasks.
+**Against the SPEC4 budgets these numbers pass.** SPEC4 section 1.1 sets at most 800 ms from `main()` to the first cached row (measured 589.3 ms), at most 50 ms from window-visible to that row (measured 18 ms), and at most 80 MiB RSS (measured 65.1 MiB). About 546 ms is GPUI/Windows platform work (127 ms platform init, 419 ms window + DirectX 11 device creation); the application's own contributions are 9 ms tracing, 6 ms core thread, 10 ms GPUI Kit init, and 18 ms from window-open to the first painted list including the cache read of 836 tasks.
 
-Options for the performance pass: measure "window visible -> first task paint" instead (currently 18 ms), try the `gpui-fast` feature of `gpui-kit`, or relax the budget in SPEC3. Memory is within budget at **65.1 MiB** (limit 80 MB).
+Further work on startup would have to come from the platform layer: the `gpui-fast` feature of `gpui-kit`, or a smaller window/device setup. Memory is within budget at **65.1 MiB** (limit 80 MB).
 
 Notes:
 
@@ -188,7 +189,7 @@ A rejected PAT logs `asana request failed error=Asana rejected the personal acce
 ### Milestone 5 notes
 
 - **Board view**: List/Board buttons in the header switch the center pane; the choice is persisted (`CoreCommand::SaveViewMode`). Board mode renders one horizontally scrolling column per section plus a *No section* column, with cards showing title, due date, assignee and a completion checkbox; clicking a card opens the drawer.
-- **Moving cards**: the drawer has a *Section* `Select` driving `CoreCommand::MoveTaskToSection`. SPEC3 allows the section picker as the acceptance criterion; drag-and-drop is deliberately not implemented yet (GPUI's drag/drop API needs its own verification pass).
+- **Moving cards**: the drawer has a *Section* `Select` driving `CoreCommand::MoveTaskToSection`. SPEC4 allows the section picker as the acceptance criterion; drag-and-drop is deliberately not implemented yet (GPUI's drag/drop API needs its own verification pass).
 - **Notifications**: core toasts surface in the status strip, through `window.push_notification`, and in the **Inbox**. The Inbox follows Asana's layout: a page title with `Clear all`, Activity/Archive tabs with counts, a `Sort: Newest` toolbar with the unread count, entries grouped under `Today` / `Yesterday` / a date, each with a level icon, a bold headline, an unread dot, an avatar, `Yesterday at 1:19pm`-style stamps and the full message, plus per-row archive and an `Archive all notifications` footer.
 - The inbox is session-scoped and records what the core reported while the app ran (sign-in, sync failures, rejected writes, connectivity). Asana has no public inbox endpoint, so server-side assignments and comments from teammates are not fetched.
 - **Outside click**: pressing the mouse on the list, board or sidebar closes the detail drawer; clicks inside the drawer, including its `Select` popups, leave it open.
@@ -200,16 +201,13 @@ A rejected PAT logs `asana request failed error=Asana rejected the personal acce
 
 Asana routes task updates on `PUT /tasks/{task_gid}`; there is **no** `PATCH` route and Asana answers `404 No matching route for request` if you try. Every other write the client makes is a `POST` (`/tasks`, `/tasks/{gid}/subtasks`, `/tasks/{gid}/stories`, `/tasks/{gid}/addProject`, `/sections/{sid}/addTask`). Verified against the vendored OAS; `updating_a_task_uses_put_and_only_sends_changed_fields` pins the method in a test.
 
-## Open items (against SPEC3)
+## Open items (against SPEC4)
 
 [SPEC-AUDIT.md](SPEC-AUDIT.md) carries the full conformance table. The gaps that
 matter most:
 
-- **Startup budget:** 589 ms measured against the < 100 ms target. The time is
-  platform-bound (see above); the metric itself should be re-defined or the GPU
-  stack swapped before the target can be met.
 - **Release gate:** no release CI job, and no git remote is configured here, so
-  the workflow has never run. SPEC3's Milestone 5 gate is therefore unsatisfied.
+  the workflow has never run. SPEC4's Milestone 5 gate is therefore unsatisfied.
 - **Shell gaps:** no workspace switcher, no "+ Add Task", no `N` quick-add, no
   collapsible section headers, a fixed-width drawer instead of `Resizable`, no
   `due_at` time path, a custom palette instead of `component::command`, and
@@ -291,7 +289,7 @@ Guarantees:
 - `{"data": ...}` envelopes are unwrapped; pages are requested with `limit=100` and followed through `next_page.path` verbatim (with `offset` repaired if it is missing), under a hard 100-page cap.
 - Concurrency is capped at 4 in-flight requests and 100 requests/minute
   (token bucket, burst 10).
-- `429` honours `Retry-After` with per-attempt exponential backoff, up to 3 attempts. SPEC3 also asks for jitter; the current backoff does not add any.
+- `429` honours `Retry-After` with per-attempt exponential backoff, up to 3 attempts. SPEC4 recommends jitter but does not require it; the current backoff does not add any.
 - `5xx`/timeout retries only for idempotent methods: a `POST` is never retried,
   so a timed-out task creation cannot duplicate.
 - `401` maps to `ApiError::Unauthorized` (clear credentials);

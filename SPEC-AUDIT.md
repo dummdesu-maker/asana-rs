@@ -2,6 +2,10 @@
 
 Audited at `c9865c4` against `SPEC3.md`, `README.md` and `specs/SOURCE.md`.
 
+**Note:** SPEC3 has since been superseded by [SPEC4.md](SPEC4.md), which folds
+the S-items below into the revised specification. This document remains the
+conformance record for SPEC3 at the audited commit.
+
 Method: every normative line of SPEC3 was mapped to code, tests or a documented
 deviation; the README was checked claim by claim; the legacy specs were checked
 for status. Gates on this tree: `fmt` clean, `clippy -D warnings` clean,

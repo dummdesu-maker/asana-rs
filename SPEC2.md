@@ -1,4 +1,4 @@
-> **Superseded.** This draft precedes the review recorded in [SPEC2-ERRATA.md](SPEC2-ERRATA.md); the authoritative design document is [SPEC3.md](SPEC3.md). Do not implement from this file.
+> **Superseded.** This draft precedes the review recorded in [SPEC2-ERRATA.md](SPEC2-ERRATA.md); the authoritative design document is [SPEC4.md](SPEC4.md). Do not implement from this file.
 # Project Specification: `asana-rs` (Native Rust Asana Client with GPUI)
 
 ## 1. Objective & Non-Negotiables

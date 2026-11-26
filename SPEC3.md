@@ -1,3 +1,5 @@
+> **Superseded.** [SPEC4.md](SPEC4.md) is the authoritative design document; this revision is kept for provenance and for the conformance record in [SPEC-AUDIT.md](SPEC-AUDIT.md).
+
 # Project Specification: `asana-rs` (Native Rust Asana Client with GPUI)
 
 **Version:** SPEC3 — supersedes `SPEC.md` and `SPEC2.md`. Every change from SPEC2 is listed in §8 (Changelog), with the errata item that motivated it.
