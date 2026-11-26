@@ -1308,6 +1308,34 @@ impl AppShell {
                     .text_color(muted),
             )
             .child(div().flex_1())
+            .child({
+                let complete_gid = task_gid.clone();
+                let completed = detail.completed;
+                button(ElementId::Name(format!("complete-{complete_gid}").into()))
+                    .icon(if completed {
+                        IconName::CircleCheckBig
+                    } else {
+                        IconName::Circle
+                    })
+                    .label(if completed {
+                        "Completed"
+                    } else {
+                        "Mark complete"
+                    })
+                    .compact()
+                    .tooltip(if completed {
+                        "Reopen the task"
+                    } else {
+                        "Complete the task"
+                    })
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.send(CoreCommand::ToggleTaskComplete {
+                            task_gid: complete_gid.clone(),
+                            completed: !completed,
+                        });
+                        cx.notify();
+                    }))
+            })
             .child(
                 button("close-drawer")
                     .icon(IconName::X)
@@ -1350,34 +1378,6 @@ impl AppShell {
                 )
                 .into_any_element(),
         };
-
-        let completion = h_flex()
-            .items_center()
-            .gap_2()
-            .py_1()
-            .child(
-                checkbox("drawer-complete")
-                    .checked(detail.completed)
-                    .on_change(cx.listener({
-                        let task_gid = task_gid.clone();
-                        move |this, checked, _, _| {
-                            this.send(CoreCommand::ToggleTaskComplete {
-                                task_gid: task_gid.clone(),
-                                completed: *checked,
-                            });
-                        }
-                    })),
-            )
-            .child(
-                Label::new(if detail.completed {
-                    "Completed"
-                } else {
-                    "Mark complete"
-                })
-                .text_sm()
-                .text_color(muted),
-            )
-            .into_any_element();
 
         let notes_area = match self.notes_edit.clone() {
             Some(input) => v_flex()
@@ -1672,7 +1672,6 @@ impl AppShell {
                         .overflow_y_scrollbar()
                         .child(header)
                         .child(title_area)
-                        .child(completion)
                         .child(div().h(px(1.)).bg(border))
                         .child(property_row(
                             IconName::CalendarDays,

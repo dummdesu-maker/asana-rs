@@ -187,6 +187,13 @@ The container kind is stored with its gid; a My Tasks section move is refused
 before mutating; event drops warn and the channel is roomier; the suite gains
 echo, expired-token, Retry-After, palette-Enter and view-mode coverage.
 
+### Seventeenth pass — completion in the header
+
+The drawer's completion row was a checkbox under the title. It is now a compact
+button in the header next to Close ("Mark complete" / "Completed"), matching the
+web drawer's top bar; the body row and its checkbox are gone, and the button sends
+the same `ToggleTaskComplete` command.
+
 ### Sixteenth pass — the due selector is a calendar again
 
 Replacing the inline picker with a quick menu removed arbitrary dates. The drawer's

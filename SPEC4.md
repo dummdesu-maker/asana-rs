@@ -486,7 +486,9 @@ icon. The due row is the calendar picker again: clicking the date opens the
 calendar (formatted `%Y-%m-%d`), and a caret beside it opens the quick menu
 (Today, Tomorrow, Next week, Clear). Assignee and section open the same dropdown
 as the custom fields: Unassigned plus the workspace users, and the project's
-sections with the current one checked. Custom
+sections with the current one checked. The header carries the completion button
+beside Close: "Mark complete" with an open circle, or "Completed" with a filled
+one, sending the same optimistic toggle the row checkbox uses. Custom
 fields render under the section row, up to six: a chip whose field has options is
 clickable and opens a dropdown anchored at the click (the same dropdown serves
 the list and the board; it is drawn in a `deferred` overlay, because absolute
