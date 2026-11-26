@@ -456,11 +456,14 @@ Search, and one view toggle: its icon and tooltip name the mode it switches to
 
 **List view.** `v_virtual_list` with 46 px rows: a 16 px horizontal inset, a
 checkbox, a title capped at 460 px and truncated, up to two custom-field chips
-(Priority, Status) tinted with the enum option's Asana colour, a due chip, a
-subtask-count chip and the assignee cluster: a coloured initial plus the name,
+(Priority, Status) tinted with the enum option's Asana colour (four at most, then "+N"), a due chip,
+a subtask-count chip and the assignee cluster: a coloured initial plus the name,
 capped and truncated so it cannot crowd the title. The due chip reads Yesterday
-(red), Today (yellow), Tomorrow (green) and otherwise the short date ("Nov 30"),
-coloured red once the date has passed. Each row and each
+(red), Today (yellow), Tomorrow (green) and otherwise the short date ("Nov 30")
+in normal text; past dates are red. A move button (`ArrowRightLeft`) sends the
+task to the next section, so a row can be moved without opening the drawer.
+Board cards show the same four chips, and a chip with enum options is clickable:
+each click sets the next option. Each row and each
 section header carries a one-pixel hairline, so a long list reads as rows instead
 of a block of text. Section headers are 40 px with a chevron and a count; they are
 not collapsible (**[DEFERRED]**). The whole row opens the drawer.
@@ -481,10 +484,12 @@ user-resizable). Property rows for due date, assignee and section with a leading
 icon. The due row *is* the date picker: its trigger shows the date (from the same
 helper as the list, so a due *time* shows its date) and clicking it opens the
 calendar directly, with no intermediate Set button and no second trigger. Custom
-fields render under the section row, up to six: an enum field with options is a
-picker seeded with the current value (choosing one sends `SetCustomField`, which
-updates the cache optimistically and `PUT`s the field gid), and any other field
-is the same read-only chip the list uses. The definitions come from
+fields render under the section row, up to six: an enum or multi-select field
+with options is a picker seeded with the current value (choosing one sends
+`SetCustomField` with one option, which updates the cache optimistically and
+`PUT`s the field gid or an array for a multi-select), and text, number and date
+fields are the read-only chip the list uses. The pane clips and its content
+scrolls, so a long detail never paints over the status footer. The definitions come from
 `GET /workspaces/{gid}/custom_fields` and are cached per workspace, so the
 pickers survive a restart offline. Markdown description with a Textarea editor;
 subtasks with per-row completion and inline creation; a comment feed and
@@ -563,8 +568,8 @@ and view mode.
 ## 6. Acceptance gates
 
 These are the checks that must pass before a milestone is called done. They
-describe the current, runnable suite (91 tests: 26 transport, 18
-cache/optimistic/sync, 15 engine, 24 shell, 8 app unit — 4 ranking and 4 Inbox
+describe the current, runnable suite (93 tests: 26 transport, 18
+cache/optimistic/sync, 15 engine, 26 shell, 8 app unit — 4 ranking and 4 Inbox
 labels), not an aspiration.
 
 **Milestone 1 - transport.**

@@ -12,7 +12,8 @@ the drawer, optimistic writes with rollback, 60 s delta sync with jitter, an
 Inbox with Asana's notifications (Activity) plus the app's own notices (System), a
 Catppuccin Macchiato theme, and a searchable offline cache that survives restarts.
 Due dates read Yesterday/Today/Tomorrow and are coloured red, yellow and green,
-otherwise the short date. Esc closes the palette or
+otherwise the short date. Rows carry a move-to-next-section button and keep four
+custom-field chips, editable on the board; the drawer scrolls. Esc closes the palette or
 drawer, Cmd/Ctrl+K opens the palette, and Enter signs in, adds a subtask, posts a
 comment or opens the palette's best hit.
 
@@ -72,7 +73,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ~~~
 
-91 tests (26 transport, 18 cache/optimistic/sync, 15 engine, 24 shell, 8 app unit),
+93 tests (26 transport, 18 cache/optimistic/sync, 15 engine, 26 shell, 8 app unit),
 all without a keychain or network.
 
 ## Benchmark

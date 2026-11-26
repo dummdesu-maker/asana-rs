@@ -116,6 +116,56 @@ fn field_definition(
     })
 }
 
+/// The JSON value to send for a field of this kind, or None when the input is
+/// not valid for it.
+fn field_wire_value(kind: &str, values: &[String]) -> Option<serde_json::Value> {
+    let first = values.first()?.trim().to_string();
+    match kind {
+        "enum" => Some(serde_json::Value::String(first)),
+        "multi_enum" => Some(serde_json::Value::Array(
+            values
+                .iter()
+                .map(|value| serde_json::Value::String(value.clone()))
+                .collect(),
+        )),
+        "number" => {
+            let number: f64 = first.parse().ok()?;
+            serde_json::Number::from_f64(number).map(serde_json::Value::Number)
+        }
+        _ => Some(serde_json::Value::String(first)),
+    }
+}
+
+/// What the chip shows for a value of this kind, and the colour to tint it.
+fn field_display_value(
+    definition: &CustomFieldDefinition,
+    kind: &str,
+    values: &[String],
+) -> (String, Option<String>) {
+    if kind == "enum" || kind == "multi_enum" {
+        let options: Vec<&FieldOption> = values
+            .iter()
+            .filter_map(|value| {
+                definition
+                    .options
+                    .iter()
+                    .find(|option| &option.gid == value)
+            })
+            .collect();
+        if !options.is_empty() {
+            return (
+                options
+                    .iter()
+                    .map(|option| option.name.clone())
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                options.first().and_then(|option| option.color.clone()),
+            );
+        }
+    }
+    (values.join(", "), None)
+}
+
 /// Key used to remember the resolved My Tasks gid for a workspace.
 fn utl_setting_key(workspace_gid: &str) -> String {
     format!("user_task_list:{workspace_gid}")
@@ -394,8 +444,8 @@ impl Engine {
             CoreCommand::SetCustomField {
                 task_gid,
                 field_gid,
-                option_gid,
-            } => self.set_custom_field(task_gid, field_gid, option_gid).await,
+                values,
+            } => self.set_custom_field(task_gid, field_gid, values).await,
             CoreCommand::SaveViewMode(mode) => {
                 let value = match mode {
                     ViewMode::List => "list",
@@ -1474,8 +1524,11 @@ impl Engine {
         self.set_notifications_read(gids, false);
     }
 
-    /// Sets an enum custom field, optimistically then on the server.
-    async fn set_custom_field(&mut self, task_gid: String, field_gid: String, option_gid: String) {
+    /// Sets a custom field, optimistically then on the server.
+    ///
+    /// The definition's kind decides the wire shape: a string for enum/text/date,
+    /// a number for number fields and an array for multi-select.
+    async fn set_custom_field(&mut self, task_gid: String, field_gid: String, values: Vec<String>) {
         let Some(definition) = self
             .custom_fields
             .iter()
@@ -1484,14 +1537,12 @@ impl Engine {
         else {
             return;
         };
-        let Some(option) = definition
-            .options
-            .iter()
-            .find(|option| option.gid == option_gid)
-            .cloned()
-        else {
+        let kind = definition.kind.as_deref().unwrap_or("text");
+        let Some(wire) = field_wire_value(kind, &values) else {
+            self.toast(ToastLevel::Error, "that value is not valid for the field");
             return;
         };
+        let display = field_display_value(&definition, kind, &values);
         let container = self.container_gid();
         let Ok(Some(current)) = self.db.task_item(&task_gid, container.as_deref()) else {
             return;
@@ -1501,14 +1552,14 @@ impl Engine {
         match next.iter_mut().find(|field| field.gid == field_gid) {
             Some(field) => {
                 field.name = definition.name.clone();
-                field.value = option.name.clone();
-                field.color = option.color.clone();
+                field.value = display.0.clone();
+                field.color = display.1.clone();
             }
             None => next.push(FieldValue {
                 gid: field_gid.clone(),
                 name: definition.name.clone(),
-                value: option.name.clone(),
-                color: option.color.clone(),
+                value: display.0.clone(),
+                color: display.1.clone(),
             }),
         }
         if let Err(err) = self.db.set_task_fields(&task_gid, &next) {
@@ -1540,7 +1591,7 @@ impl Engine {
         };
 
         let patch = asana_api::TaskPatch {
-            custom_fields: vec![(field_gid, option_gid)],
+            custom_fields: vec![(field_gid, wire)],
             ..Default::default()
         };
         match client.update_task(&task_gid, patch).await {

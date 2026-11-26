@@ -1169,7 +1169,7 @@ impl AppShell {
                     this.send(CoreCommand::SetCustomField {
                         task_gid,
                         field_gid: field_gid.clone(),
-                        option_gid: value.clone(),
+                        values: vec![value.clone()],
                     });
                     cx.notify();
                 },
@@ -1781,6 +1781,7 @@ impl AppShell {
                     cx.theme().warning,
                     cx.theme().success,
                     cx.theme().danger,
+                    cx.theme().foreground,
                 )
             })
             .unwrap_or(muted);
@@ -1917,82 +1918,90 @@ impl AppShell {
         };
 
         Some(
-            v_flex()
+            div()
+                .id(ElementId::Name("drawer-pane".into()))
                 .w(layout.drawer)
                 .flex_shrink_0()
                 .h_full()
+                .min_h(px(0.))
+                .overflow_hidden()
                 .opacity(if self.syncing { 0.55 } else { 1.0 })
-                .gap_3()
-                .p_4()
                 .bg(popover)
                 .border_l_1()
                 .border_color(border)
-                .overflow_y_scrollbar()
-                .child(header)
-                .child(title_area)
-                .child(completion)
-                .child(div().h(px(1.)).bg(border))
-                .child(property_row(
-                    IconName::CalendarDays,
-                    "Due date",
-                    due_control,
-                    border,
-                    muted,
-                ))
-                .child(property_row(
-                    IconName::CircleUserRound,
-                    "Assignee",
-                    assignee_control,
-                    border,
-                    muted,
-                ))
-                .child(property_row(
-                    IconName::Hash,
-                    "Section",
-                    section_control,
-                    border,
-                    muted,
-                ))
-                .children(field_rows)
-                .child(section_label(IconName::Type, "Description"))
-                .child(notes_area)
-                .child(div().h(px(1.)).bg(border))
-                .child(section_label(IconName::ListChecks, "Subtasks"))
-                .children(subtask_rows)
                 .child(
-                    h_flex()
-                        .gap_2()
-                        .items_center()
-                        .child(div().flex_1().child(Input::new(&self.subtask_input)))
+                    v_flex()
+                        .id(ElementId::Name("drawer-scroll".into()))
+                        .size_full()
+                        .min_h(px(0.))
+                        .gap_3()
+                        .p_4()
+                        .overflow_y_scrollbar()
+                        .child(header)
+                        .child(title_area)
+                        .child(completion)
+                        .child(div().h(px(1.)).bg(border))
+                        .child(property_row(
+                            IconName::CalendarDays,
+                            "Due date",
+                            due_control,
+                            border,
+                            muted,
+                        ))
+                        .child(property_row(
+                            IconName::CircleUserRound,
+                            "Assignee",
+                            assignee_control,
+                            border,
+                            muted,
+                        ))
+                        .child(property_row(
+                            IconName::Hash,
+                            "Section",
+                            section_control,
+                            border,
+                            muted,
+                        ))
+                        .children(field_rows)
+                        .child(section_label(IconName::Type, "Description"))
+                        .child(notes_area)
+                        .child(div().h(px(1.)).bg(border))
+                        .child(section_label(IconName::ListChecks, "Subtasks"))
+                        .children(subtask_rows)
                         .child(
-                            button("add-subtask")
-                                .icon(IconName::Plus)
-                                .label("Add")
-                                .compact()
-                                .on_click(
-                                    cx.listener(|this, _, window, cx| this.add_subtask(window, cx)),
+                            h_flex()
+                                .gap_2()
+                                .items_center()
+                                .child(div().flex_1().child(Input::new(&self.subtask_input)))
+                                .child(
+                                    button("add-subtask")
+                                        .icon(IconName::Plus)
+                                        .label("Add")
+                                        .compact()
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.add_subtask(window, cx)
+                                        })),
                                 ),
-                        ),
-                )
-                .child(div().h(px(1.)).bg(border))
-                .child(section_label(IconName::MessageSquare, "Comments"))
-                .children(comment_rows)
-                .child(
-                    h_flex()
-                        .gap_2()
-                        .items_center()
-                        .child(div().flex_1().child(Input::new(&self.comment_input)))
+                        )
+                        .child(div().h(px(1.)).bg(border))
+                        .child(section_label(IconName::MessageSquare, "Comments"))
+                        .children(comment_rows)
                         .child(
-                            button("send-comment")
-                                .icon(IconName::Send)
-                                .label("Send")
-                                .compact()
-                                .on_click(
-                                    cx.listener(|this, _, window, cx| {
-                                        this.send_comment(window, cx)
-                                    }),
+                            h_flex()
+                                .gap_2()
+                                .items_center()
+                                .child(div().flex_1().child(Input::new(&self.comment_input)))
+                                .child(
+                                    button("send-comment")
+                                        .icon(IconName::Send)
+                                        .label("Send")
+                                        .compact()
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.send_comment(window, cx)
+                                        })),
                                 ),
-                        ),
+                        )
+                        .into_any_element(),
                 )
                 .into_any_element(),
         )
@@ -2305,16 +2314,19 @@ impl AppShell {
         let accent = cx.theme().accent;
         let chip_bg = cx.theme().secondary;
         let border = cx.theme().border;
-        // Priority, Status and friends, capped so the row cannot overflow.
+        // Priority, Status and friends, capped at four: the rest become "+N"
+        // so the due date and the assignee always keep their space.
         let field_chips: Vec<AnyElement> = task
             .fields
             .iter()
-            .take(2)
-            .map(|field| field_chip(field, &task.gid))
+            .take(4)
+            .map(|field| field_chip(field, &task.gid).into_any_element())
             .collect();
+        let extra_fields = task.fields.len().saturating_sub(4);
         let selected = self.selected_task.as_deref() == Some(task.gid.as_str());
         let warning = cx.theme().warning;
         let success = cx.theme().success;
+        let plain = cx.theme().foreground;
         let due = due_display(
             task.due_on.as_deref(),
             task.due_at.as_deref(),
@@ -2370,10 +2382,22 @@ impl AppShell {
         // stay shrinkable so narrow panes still truncate instead of overflowing.
         .child(div().flex_1().max_w(px(460.)).min_w(px(0.)).child(title))
         .children(field_chips)
+        .children((extra_fields > 0).then(|| more_chip(extra_fields, muted, chip_bg)))
+        .child({
+            let move_gid = task.gid.clone();
+            button(ElementId::Name(format!("move-{move_gid}").into()))
+                .icon(IconName::ArrowRightLeft)
+                .compact()
+                .ghost()
+                .tooltip("Move to next section")
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.move_task_to_next_section(move_gid.clone(), cx)
+                }))
+        })
         .children(due.map(|(text, tone)| {
             due_chip(
                 text,
-                due_tone_colour(tone, warning, success, danger),
+                due_tone_colour(tone, warning, success, danger, plain),
                 chip_bg,
             )
         }))
@@ -2402,6 +2426,111 @@ impl AppShell {
                 .into_any_element()
         }))
         .into_any_element()
+    }
+
+    /// Moves a task to the next section in the current project, wrapping around.
+    fn move_task_to_next_section(&mut self, task_gid: String, cx: &mut Context<Self>) {
+        let Some(container) = self.active_container.clone() else {
+            return;
+        };
+        if self.sections.is_empty() {
+            return;
+        }
+        let current = self
+            .tasks
+            .iter()
+            .find(|task| task.gid == task_gid)
+            .and_then(|task| task.section_gid.clone());
+        let next = current
+            .and_then(|section| {
+                self.sections
+                    .iter()
+                    .position(|candidate| candidate.gid == section)
+            })
+            .map(|index| (index + 1) % self.sections.len())
+            .unwrap_or(0);
+        let target = self.sections[next].gid.clone();
+        self.send(CoreCommand::MoveTaskToSection {
+            container_gid: container,
+            task_gid,
+            target_section_gid: target,
+        });
+        cx.notify();
+    }
+
+    /// Cycles an enum field to its next option, so a board chip is editable.
+    fn cycle_field(&mut self, task_gid: String, field_gid: String, cx: &mut Context<Self>) {
+        let Some(definition) = self
+            .custom_fields
+            .iter()
+            .find(|definition| definition.gid == field_gid)
+        else {
+            return;
+        };
+        if definition.options.is_empty() {
+            return;
+        }
+        let current = self
+            .tasks
+            .iter()
+            .find(|task| task.gid == task_gid)
+            .and_then(|task| task.fields.iter().find(|field| field.gid == field_gid))
+            .map(|field| field.value.clone());
+        let next = current
+            .and_then(|value| {
+                definition
+                    .options
+                    .iter()
+                    .position(|option| option.name == value)
+            })
+            .map(|index| (index + 1) % definition.options.len())
+            .unwrap_or(0);
+        let option = definition.options[next].gid.clone();
+        self.send(CoreCommand::SetCustomField {
+            task_gid,
+            field_gid,
+            values: vec![option],
+        });
+        cx.notify();
+    }
+
+    /// A chip on a board card: clickable when the field has options to cycle.
+    fn board_field_chip(
+        &mut self,
+        field: &FieldValue,
+        task_gid: &str,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let chip = field_chip(field, task_gid);
+        let Some(definition) = self
+            .custom_fields
+            .iter()
+            .find(|definition| definition.gid == field.gid)
+        else {
+            return chip.into_any_element();
+        };
+        if definition.options.len() < 2 {
+            return chip.into_any_element();
+        }
+        let field_gid = field.gid.clone();
+        let gid = task_gid.to_string();
+        chip.cursor_pointer()
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.cycle_field(gid.clone(), field_gid.clone(), cx)
+            }))
+            .into_any_element()
+    }
+
+    /// Moves a task to the next section (UI tests drive this).
+    #[doc(hidden)]
+    pub fn move_to_next_section(&mut self, gid: &str, cx: &mut Context<Self>) {
+        self.move_task_to_next_section(gid.to_string(), cx);
+    }
+
+    /// Cycles an enum field (UI tests drive this).
+    #[doc(hidden)]
+    pub fn cycle_task_field(&mut self, task_gid: &str, field_gid: &str, cx: &mut Context<Self>) {
+        self.cycle_field(task_gid.to_string(), field_gid.to_string(), cx);
     }
 
     /// Flips between list and board, which is what the single header button does.
@@ -2544,6 +2673,7 @@ impl AppShell {
         let completed = task.completed;
         let warning = cx.theme().warning;
         let success = cx.theme().success;
+        let plain = cx.theme().foreground;
         let due = due_display(
             task.due_on.as_deref(),
             task.due_at.as_deref(),
@@ -2554,9 +2684,10 @@ impl AppShell {
         let field_chips: Vec<AnyElement> = task
             .fields
             .iter()
-            .take(2)
-            .map(|field| field_chip(field, &task.gid))
+            .take(4)
+            .map(|field| self.board_field_chip(field, &task.gid, cx))
             .collect();
+        let extra_fields = task.fields.len().saturating_sub(4);
 
         let title = Label::new(task.name.clone()).text_sm().truncate();
         let title = if completed {
@@ -2595,10 +2726,13 @@ impl AppShell {
                         .items_center()
                         .flex_wrap()
                         .children(field_chips)
+                        .children(
+                            (extra_fields > 0).then(|| more_chip(extra_fields, muted, chip_bg)),
+                        )
                         .children(due.map(|(text, tone)| {
                             due_chip(
                                 text,
-                                due_tone_colour(tone, warning, success, danger),
+                                due_tone_colour(tone, warning, success, danger, plain),
                                 chip_bg,
                             )
                         }))
@@ -3575,9 +3709,13 @@ fn avatar(name: &str, size: f32) -> AnyElement {
 }
 
 /// One custom-field value as a coloured chip, the way Asana colours its pills.
-fn field_chip(field: &FieldValue, task_gid: &str) -> AnyElement {
+fn field_chip(field: &FieldValue, task_gid: &str) -> Stateful<Div> {
     let colour = crate::theme::annotation(field.color.as_deref().unwrap_or_default());
     h_flex()
+        // A stateful id, so a card can attach a click to the chip itself.
+        .id(ElementId::Name(
+            format!("field-{task_gid}-{}-{}", field.name, field.value).into(),
+        ))
         .flex_shrink_0()
         .max_w(px(120.))
         .px_2()
@@ -3595,6 +3733,18 @@ fn field_chip(field: &FieldValue, task_gid: &str) -> AnyElement {
                 .text_color(colour)
                 .truncate(),
         )
+}
+
+/// "+2": how many custom fields the row is not showing.
+fn more_chip(count: usize, muted: Hsla, background: Hsla) -> AnyElement {
+    h_flex()
+        .flex_shrink_0()
+        .px_2()
+        .py_1()
+        .rounded_md()
+        .bg(background)
+        .items_center()
+        .child(Label::new(format!("+{count}")).text_xs().text_color(muted))
         .into_any_element()
 }
 
@@ -3664,12 +3814,13 @@ fn short_date(date: NaiveDate) -> String {
     date.format("%b %-d").to_string()
 }
 
-fn due_tone_colour(tone: DueTone, pending: Hsla, success: Hsla, danger: Hsla) -> Hsla {
+fn due_tone_colour(tone: DueTone, pending: Hsla, success: Hsla, danger: Hsla, plain: Hsla) -> Hsla {
     match tone {
         DueTone::Today => pending,
         DueTone::Tomorrow => success,
         DueTone::Overdue => danger,
-        DueTone::Later => pending,
+        // A date beyond tomorrow is not a warning: it reads as normal text.
+        DueTone::Later => plain,
     }
 }
 

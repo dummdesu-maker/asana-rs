@@ -2,8 +2,9 @@
 
 use asana_app::AppShell;
 use asana_core::{
-    CoreEvent, CoreHandle, FieldValue, InboxItem, SearchTaskEntry, SectionSummary, StoryItem,
-    TaskDetail, TaskListItem, ToastLevel, UserSummary, ViewMode,
+    CoreEvent, CoreHandle, CustomFieldDefinition, FieldOption, FieldValue, InboxItem,
+    SearchTaskEntry, SectionSummary, StoryItem, TaskDetail, TaskListItem, ToastLevel, UserSummary,
+    ViewMode,
 };
 use gpui_kit::{
     AppContext as _, Bounds, Entity, Point, Size, TestAppContext, WindowBounds, WindowHandle,
@@ -1217,4 +1218,115 @@ fn the_drawer_shows_custom_fields(cx: &mut TestAppContext) {
         window.refresh();
     })
     .expect("render the drawer with fields and the date picker");
+}
+
+/// A board chip is editable: each click sends the next option for its field.
+#[gpui_kit::test]
+fn a_board_chip_cycles_the_next_option(cx: &mut TestAppContext) {
+    let (commands, mut sent) = tokio::sync::mpsc::unbounded_channel();
+    let (_events_tx, events) = async_channel::bounded(8);
+    let (window, shell) = open_shell(cx, CoreHandle::new_detached(commands, events));
+
+    apply(
+        cx,
+        window,
+        &shell,
+        CoreEvent::CustomFieldsLoaded {
+            fields: vec![CustomFieldDefinition {
+                gid: "cf1".into(),
+                name: "Priority".into(),
+                kind: Some("enum".into()),
+                options: vec![
+                    FieldOption {
+                        gid: "o1".into(),
+                        name: "Low".into(),
+                        color: Some("green".into()),
+                    },
+                    FieldOption {
+                        gid: "o2".into(),
+                        name: "High".into(),
+                        color: Some("magenta".into()),
+                    },
+                ],
+            }],
+        },
+    );
+    let mut first = listed("t1", "First task", "s1");
+    first.fields = vec![FieldValue {
+        gid: "cf1".into(),
+        name: "Priority".into(),
+        value: "Low".into(),
+        color: Some("green".into()),
+    }];
+    apply(
+        cx,
+        window,
+        &shell,
+        CoreEvent::ViewTasksLoaded {
+            view_id: 1,
+            container_gid: "p1".into(),
+            sections: vec![SectionSummary {
+                gid: "s1".into(),
+                name: "To do".into(),
+                position: 0,
+            }],
+            tasks: vec![first],
+            from_cache: false,
+        },
+    );
+
+    shell.update(cx, |view, cx| view.cycle_task_field("t1", "cf1", cx));
+
+    let mut next = None;
+    while let Ok(command) = sent.try_recv() {
+        if let asana_core::CoreCommand::SetCustomField { values, .. } = command {
+            next = Some(values);
+        }
+    }
+    assert_eq!(next, Some(vec!["o2".to_string()]), "Low cycles to High");
+}
+
+/// The move button sends the next section in order.
+#[gpui_kit::test]
+fn moving_to_the_next_section_targets_it(cx: &mut TestAppContext) {
+    let (commands, mut sent) = tokio::sync::mpsc::unbounded_channel();
+    let (_events_tx, events) = async_channel::bounded(8);
+    let (window, shell) = open_shell(cx, CoreHandle::new_detached(commands, events));
+
+    apply(
+        cx,
+        window,
+        &shell,
+        CoreEvent::ViewTasksLoaded {
+            view_id: 1,
+            container_gid: "p1".into(),
+            sections: vec![
+                SectionSummary {
+                    gid: "s1".into(),
+                    name: "To do".into(),
+                    position: 0,
+                },
+                SectionSummary {
+                    gid: "s2".into(),
+                    name: "Doing".into(),
+                    position: 1,
+                },
+            ],
+            tasks: vec![listed("t1", "First task", "s1")],
+            from_cache: false,
+        },
+    );
+
+    shell.update(cx, |view, cx| view.move_to_next_section("t1", cx));
+
+    let mut target = None;
+    while let Ok(command) = sent.try_recv() {
+        if let asana_core::CoreCommand::MoveTaskToSection {
+            target_section_gid, ..
+        } = command
+        {
+            target = Some(target_section_gid);
+        }
+    }
+    assert_eq!(target.as_deref(), Some("s2"));
 }

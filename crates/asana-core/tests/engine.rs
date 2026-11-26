@@ -940,7 +940,7 @@ async fn setting_a_custom_field_updates_the_cache() {
         .handle(CoreCommand::SetCustomField {
             task_gid: "t1".into(),
             field_gid: "cf1".into(),
-            option_gid: "o2".into(),
+            values: vec!["o2".into()],
         })
         .await;
 

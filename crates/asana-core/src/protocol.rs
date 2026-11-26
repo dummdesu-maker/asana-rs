@@ -258,11 +258,12 @@ pub enum CoreCommand {
     MarkNotificationsUnread {
         gids: Vec<String>,
     },
-    /// Set an enum custom field to one of its options.
+    /// Set a custom field. One value for enum, text, number and date fields;
+    /// one or more option gids for a multi-select field.
     SetCustomField {
         task_gid: String,
         field_gid: String,
-        option_gid: String,
+        values: Vec<String>,
     },
     SaveViewMode(ViewMode),
     Shutdown,

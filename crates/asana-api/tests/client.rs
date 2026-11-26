@@ -716,7 +716,7 @@ async fn updating_a_task_sets_custom_fields_by_gid() {
         .update_task(
             "t1",
             asana_api::TaskPatch {
-                custom_fields: vec![("cf1".to_string(), "o2".to_string())],
+                custom_fields: vec![("cf1".to_string(), json!("o2"))],
                 ..Default::default()
             },
         )

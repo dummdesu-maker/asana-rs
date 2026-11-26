@@ -105,8 +105,8 @@ pub struct TaskPatch {
     pub due: Option<DueField>,
     /// `None` leaves the assignee alone; `Some(None)` unassigns.
     pub assignee: Option<Option<String>>,
-    /// Custom field gid to the enum option gid to set on it.
-    pub custom_fields: Vec<(String, String)>,
+    /// Custom field gid to the JSON value to write (string, number or array).
+    pub custom_fields: Vec<(String, Value)>,
 }
 
 impl TaskPatch {
@@ -147,8 +147,8 @@ impl TaskPatch {
             // Asana takes an object keyed by custom field gid, valued by the
             // chosen enum option gid.
             let mut fields = serde_json::Map::new();
-            for (field_gid, option_gid) in self.custom_fields {
-                fields.insert(field_gid, Value::String(option_gid));
+            for (field_gid, value) in self.custom_fields {
+                fields.insert(field_gid, value);
             }
             data.insert("custom_fields".to_string(), Value::Object(fields));
         }

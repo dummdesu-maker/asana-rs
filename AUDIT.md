@@ -26,12 +26,12 @@ polish/docs.
 |---|---|---|
 | Format | `cargo fmt --check` | clean |
 | Lints | `cargo clippy --workspace --all-targets -- -D warnings` | clean |
-| Tests | `cargo test --workspace` | 91 passed, 0 failed |
+| Tests | `cargo test --workspace` | 93 passed, 0 failed |
 | Build | `cargo build -p asana-app` | clean |
 | CLI | `asana-rs --print-db-path` | resolves the cache path |
 | Docs | no citation of a deleted spec, no broken code span | clean |
 
-Suite split: 26 transport, 18 cache/optimistic/sync, 15 engine, 24 shell, 8 app
+Suite split: 26 transport, 18 cache/optimistic/sync, 15 engine, 26 shell, 8 app
 unit (4 ranking, 4 Inbox labels).
 
 ---
@@ -186,6 +186,16 @@ copy-paste section banners are gone.
 The container kind is stored with its gid; a My Tasks section move is refused
 before mutating; event drops warn and the channel is roomier; the suite gains
 echo, expired-token, Retry-After, palette-Enter and view-mode coverage.
+
+### Eleventh pass — density, movement, scrolling
+
+Future due dates are normal text instead of warning yellow. Rows and cards show
+four custom-field chips and a "+N" for the rest, keeping the due chip and the
+assignee in view. A move button on every row sends the task to the next section,
+wrapping. Board chips with enum options cycle on click, sending the same
+`SetCustomField` path as the drawer. The drawer became a clipped pane with an
+inner scroll container, so long details no longer paint over the status footer.
+Tests: the chip cycle and the move target.
 
 ### Tenth pass — due-date wording, editable fields
 
