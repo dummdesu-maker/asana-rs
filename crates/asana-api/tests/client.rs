@@ -395,6 +395,87 @@ async fn updating_a_task_uses_put_and_only_sends_changed_fields() {
     );
 }
 
+/// Older Asana responses could omit the next-page path. Rebuilding the URL must
+/// keep the caller's query, or page two asks for a different list.
+#[tokio::test]
+async fn a_next_page_without_a_path_keeps_the_original_query() {
+    let server = MockServer::start().await;
+
+    Mock::given(method("GET"))
+        .and(path("/workspaces/w1/projects"))
+        .and(query_param("offset", "page-2"))
+        .and(query_param("archived", "false"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": [{ "gid": "p2", "name": "Second" }]
+        })))
+        .mount(&server)
+        .await;
+
+    Mock::given(method("GET"))
+        .and(path("/workspaces/w1/projects"))
+        .and(query_param("limit", "100"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": [{ "gid": "p1", "name": "First" }],
+            "next_page": { "offset": "page-2" }
+        })))
+        .mount(&server)
+        .await;
+
+    let projects = client(&server)
+        .projects("w1")
+        .await
+        .expect("paginated projects");
+    let gids: Vec<&str> = projects
+        .iter()
+        .map(|project| project.gid.as_str())
+        .collect();
+    assert_eq!(gids, vec!["p1", "p2"]);
+
+    let requests = server.received_requests().await.expect("requests");
+    let second = requests[1].url.query().expect("query string");
+    for expected in [
+        "archived=false",
+        "offset=page-2",
+        "limit=100",
+        "opt_fields=",
+    ] {
+        assert!(
+            second.contains(expected),
+            "rebuilt next-page URL lost {expected}: {second}"
+        );
+    }
+}
+
+/// The sidebar list asks the server to exclude archived projects; it must not
+/// depend on an opt-in field the compact response schema does not declare.
+#[tokio::test]
+async fn listing_projects_filters_archived_server_side() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/workspaces/w1/projects"))
+        .and(query_param("archived", "false"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": [{ "gid": "p1", "name": "Roadmap", "color": "dark-green" }]
+        })))
+        .mount(&server)
+        .await;
+
+    let projects = client(&server).projects("w1").await.expect("projects");
+    assert_eq!(projects.len(), 1);
+    assert_eq!(projects[0].gid, "p1");
+
+    let requests = server.received_requests().await.expect("requests");
+    assert_eq!(requests.len(), 1);
+    assert!(
+        requests[0]
+            .url
+            .query_pairs()
+            .any(|(key, value)| key == "archived" && value == "false"),
+        "expected archived=false in {}",
+        requests[0].url
+    );
+}
+
 /// An expired token is answered with a 412 that carries the replacement, exactly
 /// like the initial handshake.
 #[tokio::test]

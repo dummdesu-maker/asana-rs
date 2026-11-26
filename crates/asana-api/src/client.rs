@@ -215,11 +215,19 @@ impl AsanaClient {
             .await
     }
 
-    /// `GET /workspaces/{gid}/projects`.
+    /// `GET /workspaces/{gid}/projects`, archived projects excluded.
+    ///
+    /// The endpoint declares a boolean `archived` filter, which is more
+    /// trustworthy than the response: it is typed as `ProjectCompact`, whose
+    /// schema does not declare `archived` or `color` even though `opt_fields`
+    /// can return them.
     pub async fn projects(&self, workspace_gid: &str) -> Result<Vec<Project>, ApiError> {
         let path = format!("/workspaces/{workspace_gid}/projects");
-        self.get_paginated(&path, &[("opt_fields", "name,color,archived")])
-            .await
+        self.get_paginated(
+            &path,
+            &[("archived", "false"), ("opt_fields", "name,color,archived")],
+        )
+        .await
     }
 
     /// `GET /projects/{gid}/sections`.
@@ -353,9 +361,10 @@ impl AsanaClient {
                 Value::Array(task.projects.iter().cloned().map(Value::String).collect()),
             );
         }
-        // A section only exists inside a project, and memberships is not part of
-        // Asana's create schema at all: with no project to home it, the field is
-        // dropped rather than sent with an empty project gid.
+        // `memberships` is declared on TaskBase with readOnly set, yet its
+        // description calls it create-only and the way to place a new task in a
+        // section. It only makes sense with a project to home it, so a section
+        // without one is dropped rather than sent with an empty project gid.
         if let (Some(section), Some(project)) = (&task.section, task.projects.first()) {
             data.insert(
                 "memberships".to_string(),
@@ -508,8 +517,23 @@ impl AsanaClient {
                             }
                             path
                         }
+                        // No path to follow: rebuild one, and keep the caller's
+                        // own query. Dropping it would paginate into an
+                        // unfiltered list with a different field selection.
                         None if !next_page.offset.is_empty() => {
-                            format!("{path}?limit={limit}&offset={}", next_page.offset)
+                            let mut url = reqwest::Url::parse(&format!("{}{path}", self.base_url))
+                                .map_err(|err| ApiError::Malformed {
+                                    message: format!("could not build a next-page URL: {err}"),
+                                })?;
+                            {
+                                let mut pairs = url.query_pairs_mut();
+                                for (key, value) in query {
+                                    pairs.append_pair(key, value);
+                                }
+                                pairs.append_pair("limit", &limit);
+                                pairs.append_pair("offset", &next_page.offset);
+                            }
+                            url.to_string()
                         }
                         None => return Ok(items),
                     };

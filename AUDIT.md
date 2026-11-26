@@ -26,12 +26,12 @@ polish/docs.
 |---|---|---|
 | Format | `cargo fmt --check` | clean |
 | Lints | `cargo clippy --workspace --all-targets -- -D warnings` | clean |
-| Tests | `cargo test --workspace` | 66 passed, 0 failed |
+| Tests | `cargo test --workspace` | 68 passed, 0 failed |
 | Build | `cargo build -p asana-app` | clean |
 | CLI | `asana-rs --print-db-path` | resolves the cache path |
 | Docs | no citation of a deleted spec, no broken code span | clean |
 
-Suite split: 18 transport, 16 cache/optimistic/sync, 12 engine, 16 shell, 4
+Suite split: 20 transport, 16 cache/optimistic/sync, 12 engine, 16 shell, 4
 ranking.
 
 ---
@@ -62,15 +62,65 @@ fails on the old code.
 | A dropped event was logged at `debug` on a 1024-slot channel | Full channel warns; capacity is 4096 |
 | The restored container type was guessed from the project cache and could resolve a project as a user task list | `active_container_kind` is persisted with `active_container_gid`; the old heuristic only runs for caches written before it |
 | A section move inside My Tasks was accepted, written optimistically, then rejected and rolled back | Refused before the optimistic write, with a warning toast |
-| `memberships` was sent on create (not a create field) and could carry an empty project gid | Emitted only with a real project, and only when a section was asked for |
+| `memberships` was sent on create with an empty project gid when no project was known (the field is declared on `TaskBase`, marked read-only but described as create-only) | Emitted only with a real project, and only when a section was asked for |
 | A created subtask appeared nowhere until the drawer was reopened: it is not a list row, and nothing refreshed the parent's drawer | The engine re-emits the parent's detail payload when a subtask it owns is created |
+| A next-page response without a `path` rebuilt the URL from the endpoint alone, dropping the caller's query (the `archived` filter, `opt_fields`) on page two | The rebuild keeps the original query and appends `limit` and `offset` |
 | A container refresh committed memberships and then wrote task rows one call at a time; `delete_task` ran three statements | Both are single transactions; the row writer takes the connection |
 | Leftover no-ops in `bootstrap`: `let _ = pat;`, `workspaces.clear();` and `if let Some(container) = ... { let _ = container; }` | Removed |
 | `Db::today_local` was dead | Removed |
 
 ---
 
-## 4. Still open
+## 4. OAS and the trim
+
+The vendored document is byte-identical to what [specs/SOURCE.md](specs/SOURCE.md)
+records: 3,486,286 bytes and SHA-256
+`48609ae9b7e203fc352cc47f72ac8804aba491ddf1409ec873480f2278ae6131`, 192 paths and
+304 schemas. Two runs of the trimmer are still byte-identical and the copy in the
+tree matches.
+
+Three defects in the trimmer, all of the same shape: a closure over `$ref` sees
+only references, so everything else that points at a definition by name was
+dropped.
+
+| Defect | Effect | Fix |
+|--------|--------|-----|
+| `components/securitySchemes` dropped while all 24 kept operations still required `personalAccessToken` and `oauth2` | The trimmed document was invalid OpenAPI: every operation referenced schemes it did not define | The root `security` block and both schemes are copied, and the trimmer refuses to write a document whose requirements name a missing scheme |
+| Root `tags` dropped while 8 operation tag names were still used | Operations were filed under tags the document never declared | Only the definitions the kept operations use are kept, and the match is verified |
+| `/projects/{project_gid}` kept although nothing fetches, updates or deletes a project | Dragged `ProjectRequest`, `ProjectUpdateRequest` and a `DELETE` into the codegen input | Removed from the keep list |
+| Selection was per path, so every method on a kept path came along: `DELETE /tasks/{task_gid}`, `POST /workspaces/{gid}/projects`, `POST /projects/{gid}/sections` and the workspace-wide `GET /tasks` | Callable surface this client must not have, including task deletion, which SPEC4 §7 defers | Selection is now per operation (`KEEP_OPERATIONS`) |
+
+The trim now produces **14 paths and 61 components** (40 schemas, 14 parameters,
+5 responses, 2 security schemes), **8 tags**, about 378 KB, down from 516 KB.
+CI runs it twice, compares, and now asserts the schemes and tag declarations on
+the artifact.
+
+Nothing the client parses was cut: every response schema it relies on is present
+(`TaskResponse`, `TaskCompact`, `ProjectCompact`, `UserCompact`,
+`WorkspaceCompact`, `SectionCompact`, `StoryCompact`, `EventResponse`,
+`EmptyResponse`, `NextPage`, `ErrorResponse`).
+
+Two facts the document itself gets wrong, both now written down in
+`specs/SOURCE.md` and worked around in the client:
+
+- **Compact schemas do not declare `opt_fields` additions.** The project list is
+  typed as `ProjectCompact`, which has no `archived` or `color`, yet the endpoint
+  returns them when asked and also accepts an `archived` filter. The client now
+  passes `archived=false` (pinned by
+  `listing_projects_filters_archived_server_side`) instead of trusting the field.
+- **`TaskBase.memberships` is marked `readOnly`** while its description calls it
+  create-only and the way to place a new task in a section. The client sends it
+  only for a real project, on create, for section placement.
+
+Useful endpoints that stay out because no shipped feature calls them: 
+`/projects/{project_gid}/task_counts`, `/workspaces/{workspace_gid}/typeahead`
+(server-side search, should the local palette scorer ever need replacing),
+`addFollowers`/`removeFollowers`, `removeProject`, `duplicate`, `dependencies`
+and `project_memberships`. Each is one line in `KEEP_PATHS`.
+
+---
+
+## 5. Still open
 
 | # | Where | Item |
 |---|-------|------|
@@ -89,8 +139,9 @@ fails on the old code.
 Closed in this pass: echo suppression, an expired-token 412, the `Retry-After`
 delay, a real palette open and Enter, an unlisted task never becoming a row, one
 row per posted comment, the cleared composer, the Enter-to-render hand-off,
-subtask creation and its parent drawer refresh, and the recrawl assertion (it
-now checks the container refetch, not just a request count).
+subtask creation and its parent drawer refresh, the next-page query rebuild, the
+archived filter, and the recrawl assertion (it now checks the container refetch,
+not just a request count).
 
 Still uncovered:
 

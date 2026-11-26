@@ -10,14 +10,15 @@
 | Size | 3,486,286 bytes |
 | SHA-256 | `48609ae9b7e203fc352cc47f72ac8804aba491ddf1409ec873480f2278ae6131` |
 | Retrieved | 2026-11-25 |
+| Contents | 192 paths, 304 schemas, 79 shared parameters, 12 shared responses, 2 security schemes |
 
 ## Provenance
 
 Downloaded from the commit-pinned raw URL:
 
-```text
+~~~text
 https://raw.githubusercontent.com/Asana/openapi/466e40b476c01ed5e50543a5616bc83d136aba14/defs/asana_oas.yaml
-```
+~~~
 
 The spec is vendored so that codegen is reproducible and `build.rs` never
 fetches anything. Do not track floating `master`: update the commit SHA above,
@@ -47,17 +48,58 @@ and the specification agree.
    copy). Project favourites are therefore an available API surface, not a
    missing one; they stay out of scope only because favourites are a mixed
    resource list that needs its own table.
+4. **Security lives beside the reference graph, not inside it.** The document
+   declares `security` at the root and on every operation, and defines the
+   schemes separately under `components/securitySchemes`. A closure that follows
+   only `$ref` misses both, which is how an earlier trim produced a document
+   whose 24 operations required `personalAccessToken` and `oauth2` without
+   defining either. The trimmer now copies the root `security` block and both
+   schemes, and refuses to write a document whose requirements name a missing
+   scheme.
+5. **Operation tags are the same trap.** Every operation carries `tags`, whose
+   definitions live in the root `tags` array. The trimmer now keeps exactly the
+   definitions the kept operations use (8 of 53) and verifies the match.
+6. **Compact response schemas do not declare `opt_fields` additions.**
+   `/workspaces/{workspace_gid}/projects` is typed as `ProjectCompact`
+   (`gid`, `name`, `resource_subtype`, `resource_type`), yet the endpoint accepts
+   an `opt_fields` parameter that can return `archived`, `color` and more, and a
+   boolean `archived` query filter. The client therefore passes
+   `archived=false` and does not depend on a field the schema does not promise.
+   `WorkspaceCompact` has the same shape: `is_organization` is requested and
+   stored but not declared. A generated model from this document would be
+   narrower than the live payload.
+7. **`TaskBase.memberships` contradicts itself.** It is marked
+   `readOnly: true`, while its description calls it *create-only* and says the
+   array can place a new task in a section at creation time. The client sends it
+   only when creating a task into a section of a real project, and only with a
+   project gid; a generated request model would omit the field, so a future
+   codegen step has to reintroduce it deliberately.
+8. **`/projects/{project_gid}` is deliberately not kept.** Nothing in the client
+   reads, updates or deletes a single project, and the path carries a `DELETE`.
+   The same rule removes the other methods no feature calls: deleting a task,
+   creating a project, creating a section, and the workspace-wide task list.
 
 ## Trimming
 
-The document is 3.5 MB and defines 460+ schemas. If full-spec generation
-produces uncompilable unions or unacceptable build times, run:
+The full document is 3.5 MB with 192 paths and 304 schemas. The trim keeps the
+operations the client calls, plus every schema, parameter and response they
+reference, the security schemes they require and the tags they are filed under:
 
-```text
+~~~text
 python scripts/trim_oas.py specs/asana_oas.yaml specs/asana_oas.trimmed.yaml
-```
+~~~
 
-The trimmer is deterministic (sorted keys, 2-space indentation) and keeps only
-the paths listed in `KEEP_PATHS` plus every schema and parameter they
-transitively reference. Never hand-edit either YAML file without updating the
-script.
+Output: **14 paths, 61 components** (40 schemas, 14 parameters, 5 responses, 2
+security schemes), **8 tags**, about 378 KB. Two runs are byte-identical.
+
+Selection is per operation, not per path, so methods the client never calls stay
+out even when the path is kept: `DELETE /tasks/{task_gid}` is not in the trimmed
+document, because this client has no task deletion.
+
+The trimmer validates before writing: every `$ref` must resolve, every security
+requirement must name a retained scheme, and every operation tag must have a
+retained definition. The CI job runs it twice, compares the results, and asserts
+the `412` response still carries its `sync` token.
+
+The trimmer never hand-edits the document: `KEEP_OPERATIONS` in
+`scripts/trim_oas.py` is the single place to add an operation.

@@ -83,7 +83,16 @@ jobs:
           schemas = doc["components"]["schemas"]
           for name in ("TaskResponse", "EventResponse", "UserTaskListResponse", "ErrorResponse"):
               assert name in schemas, f"missing schema: {name}"
-          print(f"ok: {len(paths)} paths, {len(schemas)} schemas")
+          schemes = doc["components"].get("securitySchemes") or {}
+          assert {"personalAccessToken", "oauth2"} <= set(schemes), "security schemes were dropped"
+          declarations = {tag.get("name") for tag in doc.get("tags") or []}
+          for path, item in paths.items():
+              for method, operation in item.items():
+                  if not isinstance(operation, dict):
+                      continue
+                  for tag in operation.get("tags") or []:
+                      assert tag in declarations, f"{method} {path} uses undeclared tag {tag}"
+          print(f"ok: {len(paths)} paths, {len(schemas)} schemas, {len(schemes)} schemes, {len(declarations)} tags")
           PY
 
       - uses: actions/upload-artifact@v4

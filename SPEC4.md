@@ -120,14 +120,31 @@ local scorer in `crates/asana-app/src/search.rs` (see 5.2).
 - The upstream document is vendored at a pinned commit with its SHA-256 and
   licence recorded in `specs/SOURCE.md`. The upstream licence is **MIT**.
 - `scripts/trim_oas.py` deterministically subsets the document: two runs are
-  byte-identical, and the trimmed copy has **15 paths and 77 components**.
+  byte-identical, and the trimmed copy has **14 paths and 61 components**
+  (40 schemas, 14 parameters, 5 responses, 2 security schemes), 8 tags and about
+  378 KB. Selection is per operation, so methods no feature calls stay out even
+  when their path is kept. It also keeps the security schemes the operations
+  require and the tag definitions they are filed under, because a `$ref`-only
+  closure drops both.
+- The trimmer refuses to write a document whose references do not resolve, whose
+  security requirements name a missing scheme, or whose operation tags are
+  undeclared. CI runs it twice and compares the output.
 - Facts established by exercising the document:
   - it does **not** declare `GET /users/me` (runtime-only; the client
     implements it by hand);
   - upstream status codes are unquoted integers, so the trimmer normalises every
     `responses` key to a string;
   - `GET /users/{user_gid}/favorites` exists, but favourites remain out of
-    scope because they are a mixed resource list needing its own table.
+    scope because they are a mixed resource list needing its own table;
+  - compact response schemas do not declare `opt_fields` additions: the project
+    list is typed as `ProjectCompact`, so the client passes `archived=false` to
+    the endpoint instead of trusting the response field, and the workspace list
+    stores `is_organization` even though `WorkspaceCompact` omits it;
+  - `TaskBase.memberships` is marked `readOnly` while its description calls it
+    create-only, so the client sends it on create only for section placement and
+    always with a real project gid;
+  - `/projects/{project_gid}` is deliberately not kept: nothing reads, updates
+    or deletes a single project, and the path carries a `DELETE`.
 - Typed request and response models are **hand-written** for the endpoints the
   client consumes. Code generation from the trimmed OAS is **[DEFERRED]**; the
   vendored document and trimmer are ready for it and the client API would not
@@ -471,7 +488,7 @@ and view mode.
 ## 6. Acceptance gates
 
 These are the checks that must pass before a milestone is called done. They
-describe the current, runnable suite (66 tests: 18 transport, 16
+describe the current, runnable suite (68 tests: 20 transport, 16
 cache/optimistic/sync, 12 engine, 16 shell, 4 ranking), not an aspiration.
 
 **Milestone 1 - transport.**
@@ -479,7 +496,8 @@ cache/optimistic/sync, 12 engine, 16 shell, 4 ranking), not an aspiration.
 - Wiremock coverage: envelope unwrapping, `limit=100`, `next_page.path`
   verbatim, 429 retry and its `Retry-After` delay, the initial 412 and an
   expired-token 412, `has_more`, 401 versus 403, POST not retried on 5xx,
-  `data` envelopes for `addProject` and `addTask`, and PUT for task updates.
+  `data` envelopes for `addProject` and `addTask`, PUT for task updates, and
+  `archived=false` on the project list.
 - `cargo fmt --check` and `clippy -D warnings` clean.
 
 **Milestone 2 - core.**
