@@ -187,6 +187,16 @@ The container kind is stored with its gid; a My Tasks section move is refused
 before mutating; event drops warn and the channel is roomier; the suite gains
 echo, expired-token, Retry-After, palette-Enter and view-mode coverage.
 
+### Fifteenth pass — one dropdown for sections, dates and people
+
+The move button jumped to the next section; it now opens a section list with the
+current one checked, matching the web. Due and assignee got the same treatment in
+the list, the board and the drawer, so the drawer's assignee and section Selects
+were replaced by menu rows and the per-picker entities, preselect passes and the
+inline date picker were removed with them. Due quick choices are Today, Tomorrow,
+Next week and Clear; arbitrary dates need a date item in the menu, which is the
+remaining gap. Tests: the section menu opens and renders.
+
 ### Fourteenth pass — the dropdown really floats
 
 With definitions confirmed (workspace 2, project merged 4), clicking a chip

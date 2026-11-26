@@ -461,10 +461,10 @@ checkbox, a title capped at 460 px and truncated, up to two custom-field chips
 a subtask-count chip and the assignee cluster: a coloured initial plus the name,
 capped and truncated so it cannot crowd the title. The due chip reads Yesterday
 (red), Today (yellow), Tomorrow (green) and otherwise the short date ("Nov 30")
-in normal text; past dates are red. A move button (`ArrowRightLeft`) sends the
-task to the next section, so a row can be moved without opening the drawer.
-Board cards show the same four chips, and a chip with enum options is clickable:
-each click sets the next option. Each row and each
+in normal text; past dates are red. The move button (`ArrowRightLeft`), the due
+chip and the assignee all open the same dropdown as a field chip: sections with
+the current one checked, quick due dates, and the user list. Board cards carry the
+same three menus, and a chip with enum options opens the option list. Each row and each
 section header carries a one-pixel hairline, so a long list reads as rows instead
 of a block of text. Section headers are 40 px with a chevron and a count; they are
 not collapsible (**[DEFERRED]**). The whole row opens the drawer.
@@ -482,9 +482,10 @@ acceptance path.
 
 **Drawer.** Fixed width clamped to 300-440 px from the viewport (**[DEFERRED]**:
 user-resizable). Property rows for due date, assignee and section with a leading
-icon. The due row *is* the date picker: its trigger shows the date (from the same
-helper as the list, so a due *time* shows its date) and clicking it opens the
-calendar directly, with no intermediate Set button and no second trigger. Custom
+icon. The due, assignee and section rows open the same dropdown as the custom
+fields: due offers Today, Tomorrow, Next week and Clear; assignee lists Unassigned
+plus the workspace users; section lists the project's sections with the current
+one checked. Custom
 fields render under the section row, up to six: a chip whose field has options is
 clickable and opens a dropdown anchored at the click (the same dropdown serves
 the list and the board; it is drawn in a `deferred` overlay, because absolute

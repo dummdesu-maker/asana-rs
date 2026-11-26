@@ -1286,12 +1286,10 @@ fn a_board_chip_cycles_the_next_option(cx: &mut TestAppContext) {
     assert_eq!(next, Some(vec!["o2".to_string()]), "Low cycles to High");
 }
 
-/// The move button sends the next section in order.
+/// The move button opens the section dropdown rather than jumping sections.
 #[gpui_kit::test]
-fn moving_to_the_next_section_targets_it(cx: &mut TestAppContext) {
-    let (commands, mut sent) = tokio::sync::mpsc::unbounded_channel();
-    let (_events_tx, events) = async_channel::bounded(8);
-    let (window, shell) = open_shell(cx, CoreHandle::new_detached(commands, events));
+fn the_move_button_opens_the_section_menu(cx: &mut TestAppContext) {
+    let (window, shell) = open_shell(cx, fake_core());
 
     apply(
         cx,
@@ -1317,18 +1315,14 @@ fn moving_to_the_next_section_targets_it(cx: &mut TestAppContext) {
         },
     );
 
-    shell.update(cx, |view, cx| view.move_to_next_section("t1", cx));
+    shell.update(cx, |view, cx| view.open_section_menu("t1", cx));
+    assert!(shell.update(cx, |view, _| view.field_dropdown_open()));
 
-    let mut target = None;
-    while let Ok(command) = sent.try_recv() {
-        if let asana_core::CoreCommand::MoveTaskToSection {
-            target_section_gid, ..
-        } = command
-        {
-            target = Some(target_section_gid);
-        }
-    }
-    assert_eq!(target.as_deref(), Some("s2"));
+    cx.update_window(window.into(), |_, window, cx| {
+        shell.update(cx, |_view, cx| cx.notify());
+        window.refresh();
+    })
+    .expect("render the section menu");
 }
 
 /// A field with options opens a dropdown, which renders above the list.

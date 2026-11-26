@@ -15,22 +15,20 @@ use asana_core::{
     ToastLevel, UserSummary, ViewMode, WorkspaceSummary,
 };
 use gpui_kit::assets::IconName;
+use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::{
     ActiveTheme as _, Icon,
     button::{Button, ButtonVariants as _},
     checkbox::Checkbox,
-    date_picker::{DatePicker, DatePickerEvent, DatePickerState, DateTime as PickerDateTime},
     h_flex,
     input::{Input, InputEvent, InputState, Textarea, TextareaState},
     label::Label,
     notification::{Notification, NotificationType},
     scroll::ScrollableElement as _,
-    select::{SearchableVec, Select, SelectEvent, SelectItem, SelectState},
     sidebar::{Sidebar, SidebarFooter, SidebarGroup, SidebarHeader, SidebarMenu, SidebarMenuItem},
     text::TextView,
     v_flex, v_virtual_list,
 };
-use gpui_kit::component::{IndexPath, WindowExt as _};
 use gpui_kit::*;
 
 actions!(asana_app_shortcuts, [TogglePalette, CloseOverlay]);
@@ -50,25 +48,6 @@ enum PendingSubmit {
     Comment,
     /// Open the best palette hit for the current query.
     PaletteTop,
-}
-
-/// One entry of an assignee or section picker.
-#[derive(Clone)]
-struct PickerItem {
-    value: String,
-    label: String,
-}
-
-impl SelectItem for PickerItem {
-    type Value = String;
-
-    fn title(&self) -> SharedString {
-        self.label.clone().into()
-    }
-
-    fn value(&self) -> &String {
-        &self.value
-    }
 }
 
 /// One app-local notice: sign-in, sync failures, rejected writes, connectivity.
@@ -137,13 +116,6 @@ pub struct AppShell {
     pending_detail: Option<String>,
     title_edit: Option<Entity<InputState>>,
     notes_edit: Option<Entity<TextareaState>>,
-    date_picker: Option<Entity<DatePickerState>>,
-    _date_subscription: Option<Subscription>,
-    assignee_select: Option<Entity<SelectState<SearchableVec<PickerItem>>>>,
-    section_select: Option<Entity<SelectState<SearchableVec<PickerItem>>>>,
-    _assignee_subscription: Option<Subscription>,
-    _section_subscription: Option<Subscription>,
-    pickers_preselected: bool,
     pending_toasts: Vec<(ToastLevel, String)>,
     /// Set by a press that starts on a task row or card, so the body pane does not
     /// treat it as a press outside the drawer.
@@ -165,8 +137,8 @@ pub struct AppShell {
     inbox_error: Option<String>,
     /// The workspace's custom fields, with the options an edit can choose from.
     custom_fields: Vec<CustomFieldDefinition>,
-    /// The open custom-field dropdown, and where the click landed.
-    field_menu: Option<FieldMenu>,
+    /// The open dropdown menu, and where the click landed.
+    field_menu: Option<OptionMenu>,
     show_inbox: bool,
     inbox_source: InboxSource,
     inbox_filter: InboxFilter,
@@ -260,13 +232,6 @@ impl AppShell {
             pending_detail: None,
             title_edit: None,
             notes_edit: None,
-            date_picker: None,
-            _date_subscription: None,
-            assignee_select: None,
-            section_select: None,
-            _assignee_subscription: None,
-            _section_subscription: None,
-            pickers_preselected: false,
             pending_toasts: Vec::new(),
             drawer_press_claimed: false,
             pending_submit: None,
@@ -979,12 +944,8 @@ impl AppShell {
 
     // ---------------------------------------------------------------- drawer
 
-    fn open_task(&mut self, task_gid: String, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_task(&mut self, task_gid: String, _window: &mut Window, cx: &mut Context<Self>) {
         self.request_task(task_gid);
-        self.date_picker = None;
-        self._date_subscription = None;
-        self.build_date_picker(window, cx);
-        self.rebuild_pickers(window, cx);
         cx.notify();
     }
 
@@ -1001,7 +962,6 @@ impl AppShell {
         self.detail = None;
         self.subtasks.clear();
         self.stories.clear();
-        self.pickers_preselected = false;
         self.send(CoreCommand::SelectTask {
             requested_gid: task_gid.clone(),
             task_gid,
@@ -1016,141 +976,10 @@ impl AppShell {
         self.detail = None;
         self.title_edit = None;
         self.notes_edit = None;
-        self.assignee_select = None;
-        self.section_select = None;
-        self._assignee_subscription = None;
-        self._section_subscription = None;
-        self.date_picker = None;
-        self._date_subscription = None;
         cx.notify();
     }
 
     /// Rebuilds the assignee and section pickers for the open task.
-    fn rebuild_pickers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let mut assignee_items = vec![PickerItem {
-            value: String::new(),
-            label: "Unassigned".to_string(),
-        }];
-        assignee_items.extend(self.users.iter().map(|user| PickerItem {
-            value: user.gid.clone(),
-            label: user.name.clone(),
-        }));
-
-        let assignee_state =
-            cx.new(|cx| SelectState::new(SearchableVec::from(assignee_items), None, window, cx));
-        self._assignee_subscription = Some(cx.subscribe(
-            &assignee_state,
-            |this, _state, event: &SelectEvent<SearchableVec<PickerItem>>, cx| {
-                let SelectEvent::Confirm(Some(value)) = event else {
-                    return;
-                };
-                let Some(task_gid) = this.selected_task.clone() else {
-                    return;
-                };
-                let current = this
-                    .detail
-                    .as_ref()
-                    .and_then(|detail| detail.assignee.as_ref().map(|user| user.gid.clone()))
-                    .unwrap_or_default();
-                if *value == current {
-                    return;
-                }
-                let assignee_gid = if value.is_empty() {
-                    Some(None)
-                } else {
-                    Some(Some(value.clone()))
-                };
-                this.send(CoreCommand::UpdateTask {
-                    task_gid,
-                    name: None,
-                    notes: None,
-                    due: None,
-                    assignee_gid,
-                });
-                cx.notify();
-            },
-        ));
-        self.assignee_select = Some(assignee_state);
-
-        let section_items: Vec<PickerItem> = self
-            .sections
-            .iter()
-            .map(|section| PickerItem {
-                value: section.gid.clone(),
-                label: section.name.clone(),
-            })
-            .collect();
-        if section_items.is_empty() {
-            self.section_select = None;
-            self._section_subscription = None;
-            return;
-        }
-
-        let section_state =
-            cx.new(|cx| SelectState::new(SearchableVec::from(section_items), None, window, cx));
-        self._section_subscription = Some(cx.subscribe(
-            &section_state,
-            |this, _state, event: &SelectEvent<SearchableVec<PickerItem>>, cx| {
-                let SelectEvent::Confirm(Some(value)) = event else {
-                    return;
-                };
-                let (Some(container_gid), Some(task_gid)) =
-                    (this.active_container.clone(), this.selected_task.clone())
-                else {
-                    return;
-                };
-                let current = this
-                    .detail
-                    .as_ref()
-                    .and_then(|detail| detail.section_gid.clone())
-                    .unwrap_or_default();
-                if *value == current {
-                    return;
-                }
-                this.send(CoreCommand::MoveTaskToSection {
-                    container_gid,
-                    task_gid,
-                    target_section_gid: value.clone(),
-                });
-                cx.notify();
-            },
-        ));
-        self.section_select = Some(section_state);
-    }
-
-    /// Builds the due-date picker for the open task.
-    ///
-    /// The picker is the control: its trigger shows the date and clicking it
-    /// opens the calendar, so there is no separate label and no second button.
-    fn build_date_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // Match the format the rest of the app shows for due dates.
-        let picker = cx.new(|cx| DatePickerState::new(window, cx).date_format("%Y-%m-%d"));
-        let subscription = cx.subscribe(&picker, |this, _picker, event: &DatePickerEvent, cx| {
-            let DatePickerEvent::Change(value) = event;
-            let Some(task_gid) = this.selected_task.clone() else {
-                return;
-            };
-            let due = match value {
-                PickerDateTime::Single(Some(value)) => {
-                    DueUpdate::Date(value.date().strftime("%Y-%m-%d").to_string())
-                }
-                // Clearing the field clears both due columns.
-                PickerDateTime::Single(None) | PickerDateTime::Range(None, _) => DueUpdate::Clear,
-                _ => return,
-            };
-            this.send(CoreCommand::UpdateTask {
-                task_gid,
-                name: None,
-                notes: None,
-                due: Some(due),
-                assignee_gid: None,
-            });
-            cx.notify();
-        });
-        self.date_picker = Some(picker);
-        self._date_subscription = Some(subscription);
-    }
-
     fn begin_title_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(detail) = self.detail.clone() else {
             return;
@@ -1432,7 +1261,7 @@ impl AppShell {
 
     fn render_drawer(
         &mut self,
-        window: &mut Window,
+        _window: &mut Window,
         layout: &Layout,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
@@ -1440,52 +1269,6 @@ impl AppShell {
         let Some(detail) = self.detail.clone() else {
             return Some(self.render_drawer_skeleton(layout, cx));
         };
-
-        if !self.pickers_preselected {
-            if let Some(select) = self.assignee_select.clone() {
-                let row = match detail.assignee.as_ref() {
-                    Some(assignee) => self
-                        .users
-                        .iter()
-                        .position(|user| user.gid == assignee.gid)
-                        .map(|index| index + 1),
-                    None => Some(0),
-                };
-                if let Some(row) = row {
-                    select.update(cx, |state, cx| {
-                        state.set_selected_index(
-                            Some(IndexPath {
-                                section: 0,
-                                row,
-                                column: 0,
-                            }),
-                            window,
-                            cx,
-                        );
-                    });
-                }
-            }
-            if let Some(select) = self.section_select.clone()
-                && let Some(section_gid) = detail.section_gid.clone()
-                && let Some(row) = self
-                    .sections
-                    .iter()
-                    .position(|section| section.gid == section_gid)
-            {
-                select.update(cx, |state, cx| {
-                    state.set_selected_index(
-                        Some(IndexPath {
-                            section: 0,
-                            row,
-                            column: 0,
-                        }),
-                        window,
-                        cx,
-                    );
-                });
-            }
-            self.pickers_preselected = true;
-        }
 
         let task_gid = self
             .selected_task
@@ -1680,11 +1463,6 @@ impl AppShell {
             })
             .collect();
 
-        // The picker is created once per opened task; render_drawer guarantees it
-        // exists, so the due row never shows a dead date.
-        if self.date_picker.is_none() {
-            self.build_date_picker(window, cx);
-        }
         let due = due_display(
             detail.due_on.as_deref(),
             detail.due_at.as_deref(),
@@ -1716,19 +1494,25 @@ impl AppShell {
                     .text_color(due_colour),
             )
             .child(
-                div()
-                    .flex_1()
-                    .min_w(px(0.))
-                    .children(self.date_picker.clone().map(|picker| {
-                        DatePicker::new(&picker)
-                            .appearance(false)
-                            .placeholder(due_text.clone())
-                            .cursor_pointer()
-                            .into_any_element()
-                    })),
+                self.with_menu(
+                    &format!("due-{}", detail.gid),
+                    MenuKind::Due {
+                        task_gid: detail.gid.clone(),
+                    },
+                    cx,
+                    Label::new(due_text.clone())
+                        .text_sm()
+                        .text_color(due_colour)
+                        .into_any_element(),
+                ),
             )
             .into_any_element();
 
+        let assignee_name = detail
+            .assignee
+            .as_ref()
+            .map(|assignee| assignee.name.clone())
+            .unwrap_or_else(|| "Unassigned".to_string());
         let assignee_control = h_flex()
             .gap_2()
             .items_center()
@@ -1739,19 +1523,30 @@ impl AppShell {
                     .text_color(muted),
             )
             .child(
-                div()
-                    .flex_1()
-                    .min_w(px(0.))
-                    // Select sets no cursor itself, so the wrapper supplies it.
-                    .cursor_pointer()
-                    .children(self.assignee_select.clone().map(|state| {
-                        Select::new(&state)
-                            .placeholder("Unassigned")
-                            .into_any_element()
-                    })),
+                self.with_menu(
+                    &format!("assignee-{}", detail.gid),
+                    MenuKind::Assignee {
+                        task_gid: detail.gid.clone(),
+                    },
+                    cx,
+                    Label::new(assignee_name)
+                        .text_sm()
+                        .text_color(muted)
+                        .into_any_element(),
+                ),
             )
             .into_any_element();
 
+        let section_name = detail
+            .section_gid
+            .as_ref()
+            .and_then(|gid| {
+                self.sections
+                    .iter()
+                    .find(|section| &section.gid == gid)
+                    .map(|section| section.name.clone())
+            })
+            .unwrap_or_else(|| "No section".to_string());
         let section_control = h_flex()
             .gap_2()
             .items_center()
@@ -1762,16 +1557,17 @@ impl AppShell {
                     .text_color(muted),
             )
             .child(
-                div()
-                    .flex_1()
-                    .min_w(px(0.))
-                    // Select sets no cursor itself, so the wrapper supplies it.
-                    .cursor_pointer()
-                    .children(self.section_select.clone().map(|state| {
-                        Select::new(&state)
-                            .placeholder("Move to section")
-                            .into_any_element()
-                    })),
+                self.with_menu(
+                    &format!("section-{}", detail.gid),
+                    MenuKind::Section {
+                        task_gid: detail.gid.clone(),
+                    },
+                    cx,
+                    Label::new(section_name)
+                        .text_sm()
+                        .text_color(muted)
+                        .into_any_element(),
+                ),
             )
             .into_any_element();
 
@@ -2300,22 +2096,32 @@ impl AppShell {
         .child(div().flex_1().max_w(px(460.)).min_w(px(0.)).child(title))
         .children(field_chips)
         .children((extra_fields > 0).then(|| more_chip(extra_fields, muted, chip_bg)))
-        .child({
-            let move_gid = task.gid.clone();
-            button(ElementId::Name(format!("move-{move_gid}").into()))
-                .icon(IconName::ArrowRightLeft)
-                .compact()
-                .ghost()
-                .tooltip("Move to next section")
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.move_task_to_next_section(move_gid.clone(), cx)
-                }))
-        })
+        .child(
+            self.with_menu(
+                &format!("section-{}", task.gid),
+                MenuKind::Section {
+                    task_gid: task.gid.clone(),
+                },
+                cx,
+                button(ElementId::Name(format!("move-{}", task.gid).into()))
+                    .icon(IconName::ArrowRightLeft)
+                    .compact()
+                    .ghost()
+                    .into_any_element(),
+            ),
+        )
         .children(due.map(|(text, tone)| {
-            due_chip(
-                text,
-                due_tone_colour(tone, warning, success, danger, plain),
-                chip_bg,
+            self.with_menu(
+                &format!("due-{}", task.gid),
+                MenuKind::Due {
+                    task_gid: task.gid.clone(),
+                },
+                cx,
+                due_chip(
+                    text,
+                    due_tone_colour(tone, warning, success, danger, plain),
+                    chip_bg,
+                ),
             )
         }))
         .children(
@@ -2324,57 +2130,45 @@ impl AppShell {
         )
         // The name, not just the initial: the list is where you scan for who
         // owns what, and the screenshot column exists for the same reason.
-        .children(task.assignee_name.clone().map(|name| {
-            h_flex()
-                .flex_shrink_0()
-                .gap_2()
-                .items_center()
-                .child(avatar(&name, 20.))
-                .child(
-                    Label::new(name.clone())
-                        .id(ElementId::Name(
-                            format!("assignee-{}-{}", task.gid, name).into(),
-                        ))
-                        .text_xs()
-                        .text_color(muted)
-                        .max_w(px(96.))
-                        .truncate(),
-                )
-                .into_any_element()
-        }))
+        .child(
+            self.with_menu(
+                &format!("assignee-{}", task.gid),
+                MenuKind::Assignee {
+                    task_gid: task.gid.clone(),
+                },
+                cx,
+                task.assignee_name
+                    .clone()
+                    .map(|name| {
+                        h_flex()
+                            .flex_shrink_0()
+                            .gap_2()
+                            .items_center()
+                            .child(avatar(&name, 20.))
+                            .child(
+                                Label::new(name.clone())
+                                    .id(ElementId::Name(
+                                        format!("assignee-{}-{}", task.gid, name).into(),
+                                    ))
+                                    .text_xs()
+                                    .text_color(muted)
+                                    .max_w(px(96.))
+                                    .truncate(),
+                            )
+                            .into_any_element()
+                    })
+                    .unwrap_or_else(|| {
+                        Label::new("Unassigned")
+                            .text_xs()
+                            .text_color(muted)
+                            .into_any_element()
+                    }),
+            ),
+        )
         .into_any_element()
     }
 
     /// Moves a task to the next section in the current project, wrapping around.
-    fn move_task_to_next_section(&mut self, task_gid: String, cx: &mut Context<Self>) {
-        let Some(container) = self.active_container.clone() else {
-            return;
-        };
-        if self.sections.is_empty() {
-            return;
-        }
-        let current = self
-            .tasks
-            .iter()
-            .find(|task| task.gid == task_gid)
-            .and_then(|task| task.section_gid.clone());
-        let next = current
-            .and_then(|section| {
-                self.sections
-                    .iter()
-                    .position(|candidate| candidate.gid == section)
-            })
-            .map(|index| (index + 1) % self.sections.len())
-            .unwrap_or(0);
-        let target = self.sections[next].gid.clone();
-        self.send(CoreCommand::MoveTaskToSection {
-            container_gid: container,
-            task_gid,
-            target_section_gid: target,
-        });
-        cx.notify();
-    }
-
     /// The chip for a custom field: clickable when the field has options, in which
     /// case clicking opens the dropdown anchored at the click.
     fn field_chip_for(
@@ -2395,75 +2189,133 @@ impl AppShell {
         }
         let task = task_gid.to_string();
         let field_gid = definition.gid.clone();
-        chip.cursor_pointer()
+        self.with_menu(
+            &format!("field-{task}-{field_gid}"),
+            MenuKind::Field {
+                task_gid: task,
+                field_gid,
+            },
+            cx,
+            chip.into_any_element(),
+        )
+    }
+
+    /// Wraps a control so clicking it opens the dropdown at the click.
+    fn with_menu(
+        &self,
+        id: &str,
+        kind: MenuKind,
+        cx: &mut Context<Self>,
+        content: AnyElement,
+    ) -> AnyElement {
+        let kind = kind.clone();
+        div()
+            .id(ElementId::Name(format!("menu-trigger-{id}").into()))
+            .cursor_pointer()
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, event: &MouseDownEvent, _, cx| {
-                    this.field_menu = Some(FieldMenu::new(&task, &field_gid, event.position));
+                    this.field_menu = Some(OptionMenu::new(kind.clone(), event.position));
                     cx.notify();
                 }),
             )
+            .child(content)
             .into_any_element()
     }
 
     /// The dropdown panel, drawn above everything at the click position.
-    fn render_field_menu(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn render_field_menu(&self, _window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let menu = self.field_menu.as_ref()?;
-        let definition = self
-            .custom_fields
-            .iter()
-            .find(|definition| definition.gid == menu.field_gid)?;
-        let current = self
-            .tasks
-            .iter()
-            .find(|task| task.gid == menu.task_gid)
-            .and_then(|task| {
-                task.fields
-                    .iter()
-                    .find(|field| field.name == definition.name)
-            })
-            .map(|field| field.value.clone());
+        let task_gid = menu.task_gid().to_string();
+        let task = self.tasks.iter().find(|task| task.gid == task_gid);
         let mut items: Vec<AnyElement> = Vec::new();
-        for option in &definition.options {
-            let task = menu.task_gid.clone();
-            let field_gid = definition.gid.clone();
-            let option_gid = option.gid.clone();
-            let colour = crate::theme::annotation(option.color.as_deref().unwrap_or_default());
-            let selected = current.as_deref() == Some(option.name.as_str());
-            items.push(
-                h_flex()
-                    .id(ElementId::Name(
-                        format!("field-option-{}-{}", definition.gid, option.gid).into(),
-                    ))
-                    .w_full()
-                    .gap_2()
-                    .px_2()
-                    .py_2()
-                    .rounded_md()
-                    .items_center()
-                    .cursor_pointer()
-                    .bg(if selected {
-                        cx.theme().accent
-                    } else {
-                        cx.theme().transparent
-                    })
-                    .child(div().w(px(8.)).h(px(8.)).rounded_full().bg(colour))
-                    .child(Label::new(option.name.clone()).text_xs())
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.send(CoreCommand::SetCustomField {
-                            task_gid: task.clone(),
-                            field_gid: field_gid.clone(),
-                            values: vec![option_gid.clone()],
-                        });
-                        this.field_menu = None;
-                        cx.notify();
-                    }))
-                    .into_any_element(),
-            );
+        match &menu.kind {
+            MenuKind::Field { field_gid, .. } => {
+                let definition = self
+                    .custom_fields
+                    .iter()
+                    .find(|definition| definition.gid == *field_gid)?;
+                for option in &definition.options {
+                    let selected = task
+                        .and_then(|task| {
+                            task.fields
+                                .iter()
+                                .find(|field| field.name == definition.name)
+                        })
+                        .map(|field| field.value == option.name)
+                        .unwrap_or(false);
+                    let colour =
+                        crate::theme::annotation(option.color.as_deref().unwrap_or_default());
+                    items.push(self.menu_item(
+                        format!("field-option-{}-{}", definition.gid, option.gid),
+                        option.name.clone(),
+                        Some(colour),
+                        selected,
+                        MenuAction::SetFieldOption(option.gid.clone()),
+                        cx,
+                    ));
+                }
+            }
+            MenuKind::Section { .. } => {
+                let current = task.and_then(|task| task.section_gid.clone());
+                for section in &self.sections {
+                    let selected = current.as_deref() == Some(section.gid.as_str());
+                    items.push(self.menu_item(
+                        format!("section-option-{}", section.gid),
+                        section.name.clone(),
+                        None,
+                        selected,
+                        MenuAction::MoveToSection(section.gid.clone()),
+                        cx,
+                    ));
+                }
+            }
+            MenuKind::Assignee { .. } => {
+                let current = task.and_then(|task| task.assignee_name.clone());
+                items.push(self.menu_item(
+                    "assignee-none".to_string(),
+                    "Unassigned".to_string(),
+                    None,
+                    current.is_none(),
+                    MenuAction::Assign(None),
+                    cx,
+                ));
+                for user in &self.users {
+                    items.push(self.menu_item(
+                        format!("assignee-{}", user.gid),
+                        user.name.clone(),
+                        None,
+                        current.as_deref() == Some(user.name.as_str()),
+                        MenuAction::Assign(Some(user.gid.clone())),
+                        cx,
+                    ));
+                }
+            }
+            MenuKind::Due { .. } => {
+                let today = Local::now().date_naive();
+                let current = task.and_then(|task| task.due_on.clone());
+                for (label, offset) in [("Today", 0i64), ("Tomorrow", 1), ("Next week", 7)] {
+                    let date = today + chrono::Duration::days(offset);
+                    let formatted = date.format("%Y-%m-%d").to_string();
+                    items.push(self.menu_item(
+                        format!("due-{offset}"),
+                        label.to_string(),
+                        None,
+                        current.as_deref() == Some(formatted.as_str()),
+                        MenuAction::SetDue(DueUpdate::Date(formatted)),
+                        cx,
+                    ));
+                }
+                items.push(self.menu_item(
+                    "due-clear".to_string(),
+                    "Clear due date".to_string(),
+                    None,
+                    current.is_none(),
+                    MenuAction::SetDue(DueUpdate::Clear),
+                    cx,
+                ));
+            }
         }
-        // Deferred draws above every pane; absolute children of the root flex
-        // would take part in its layout instead of overlaying.
-        let _ = window;
         Some(
             deferred(
                 anchored().position(menu.anchor).child(
@@ -2481,6 +2333,101 @@ impl AppShell {
             )
             .into_any_element(),
         )
+    }
+
+    fn menu_item(
+        &self,
+        id: String,
+        label: String,
+        colour: Option<Hsla>,
+        selected: bool,
+        action: MenuAction,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let action = Rc::new(action);
+        h_flex()
+            .id(ElementId::Name(format!("menu-item-{id}").into()))
+            .w_full()
+            .gap_2()
+            .px_2()
+            .py_2()
+            .rounded_md()
+            .items_center()
+            .cursor_pointer()
+            .bg(if selected {
+                cx.theme().accent
+            } else {
+                cx.theme().transparent
+            })
+            .children(colour.map(|colour| {
+                div()
+                    .w(px(8.))
+                    .h(px(8.))
+                    .rounded_full()
+                    .bg(colour)
+                    .into_any_element()
+            }))
+            .child(Label::new(label).text_xs())
+            .child(div().flex_1())
+            .children(selected.then(|| {
+                Icon::new(IconName::Check)
+                    .w(px(12.))
+                    .h(px(12.))
+                    .into_any_element()
+            }))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.apply_menu_action(action.clone(), cx);
+            }))
+            .into_any_element()
+    }
+
+    fn apply_menu_action(&mut self, action: Rc<MenuAction>, cx: &mut Context<Self>) {
+        let Some(menu) = self.field_menu.take() else {
+            return;
+        };
+        let task_gid = menu.task_gid().to_string();
+        match action.as_ref() {
+            MenuAction::SetFieldOption(option_gid) => {
+                let MenuKind::Field { field_gid, .. } = &menu.kind else {
+                    return;
+                };
+                let field_gid = field_gid.clone();
+                self.send(CoreCommand::SetCustomField {
+                    task_gid,
+                    field_gid,
+                    values: vec![option_gid.clone()],
+                });
+            }
+            MenuAction::MoveToSection(section_gid) => {
+                let Some(container) = self.active_container.clone() else {
+                    return;
+                };
+                self.send(CoreCommand::MoveTaskToSection {
+                    container_gid: container,
+                    task_gid,
+                    target_section_gid: section_gid.clone(),
+                });
+            }
+            MenuAction::Assign(gid) => {
+                self.send(CoreCommand::UpdateTask {
+                    task_gid,
+                    name: None,
+                    notes: None,
+                    due: None,
+                    assignee_gid: Some(gid.clone()),
+                });
+            }
+            MenuAction::SetDue(due) => {
+                self.send(CoreCommand::UpdateTask {
+                    task_gid,
+                    name: None,
+                    notes: None,
+                    due: Some(due.clone()),
+                    assignee_gid: None,
+                });
+            }
+        }
+        cx.notify();
     }
 
     /// A full-window backdrop that closes the dropdown on the next click.
@@ -2540,23 +2487,35 @@ impl AppShell {
         cx.notify();
     }
 
-    /// Opens the field dropdown without a real click (UI tests drive this).
+    /// Opens a dropdown without a real click (UI tests drive this).
     #[doc(hidden)]
     pub fn open_field_dropdown(&mut self, task_gid: &str, field_gid: &str, cx: &mut Context<Self>) {
-        self.field_menu = Some(FieldMenu::new(task_gid, field_gid, Point::default()));
+        self.field_menu = Some(OptionMenu::new(
+            MenuKind::Field {
+                task_gid: task_gid.to_string(),
+                field_gid: field_gid.to_string(),
+            },
+            Point::default(),
+        ));
         cx.notify();
     }
 
-    /// Whether the field dropdown is open.
+    /// Opens the section menu for a task.
+    #[doc(hidden)]
+    pub fn open_section_menu(&mut self, task_gid: &str, cx: &mut Context<Self>) {
+        self.field_menu = Some(OptionMenu::new(
+            MenuKind::Section {
+                task_gid: task_gid.to_string(),
+            },
+            Point::default(),
+        ));
+        cx.notify();
+    }
+
+    /// Whether the dropdown is open.
     #[doc(hidden)]
     pub fn field_dropdown_open(&self) -> bool {
         self.field_menu.is_some()
-    }
-
-    /// Moves a task to the next section (UI tests drive this).
-    #[doc(hidden)]
-    pub fn move_to_next_section(&mut self, gid: &str, cx: &mut Context<Self>) {
-        self.move_task_to_next_section(gid.to_string(), cx);
     }
 
     /// Cycles an enum field (UI tests drive this).
@@ -2762,10 +2721,17 @@ impl AppShell {
                             (extra_fields > 0).then(|| more_chip(extra_fields, muted, chip_bg)),
                         )
                         .children(due.map(|(text, tone)| {
-                            due_chip(
-                                text,
-                                due_tone_colour(tone, warning, success, danger, plain),
-                                chip_bg,
+                            self.with_menu(
+                                &format!("due-{}", task.gid),
+                                MenuKind::Due {
+                                    task_gid: task.gid.clone(),
+                                },
+                                cx,
+                                due_chip(
+                                    text,
+                                    due_tone_colour(tone, warning, success, danger, plain),
+                                    chip_bg,
+                                ),
                             )
                         }))
                         .children(
@@ -2774,7 +2740,24 @@ impl AppShell {
                             }),
                         )
                         .child(div().flex_1())
-                        .children(assignee.map(|name| avatar(&name, 18.))),
+                        .child(
+                            self.with_menu(
+                                &format!("assignee-{}", task.gid),
+                                MenuKind::Assignee {
+                                    task_gid: task.gid.clone(),
+                                },
+                                cx,
+                                assignee
+                                    .clone()
+                                    .map(|name| avatar(&name, 18.))
+                                    .unwrap_or_else(|| {
+                                        Label::new("Unassigned")
+                                            .text_xs()
+                                            .text_color(muted)
+                                            .into_any_element()
+                                    }),
+                            ),
+                        ),
                 ),
             );
 
@@ -3806,21 +3789,42 @@ fn sidebar_item(label: impl Into<SharedString>) -> SidebarMenuItem {
     gpui_kit::component::sidebar::SidebarMenuItem::new(label).cursor_pointer()
 }
 
-/// The open custom-field dropdown: which task and field, and where it was opened.
-struct FieldMenu {
-    task_gid: String,
-    field_gid: String,
+/// What the open dropdown lists.
+#[derive(Clone)]
+enum MenuKind {
+    Field { task_gid: String, field_gid: String },
+    Section { task_gid: String },
+    Assignee { task_gid: String },
+    Due { task_gid: String },
+}
+
+/// The open dropdown and where it was opened.
+struct OptionMenu {
+    kind: MenuKind,
     anchor: Point<Pixels>,
 }
 
-impl FieldMenu {
-    fn new(task_gid: &str, field_gid: &str, anchor: Point<Pixels>) -> Self {
-        Self {
-            task_gid: task_gid.to_string(),
-            field_gid: field_gid.to_string(),
-            anchor,
+impl OptionMenu {
+    fn new(kind: MenuKind, anchor: Point<Pixels>) -> Self {
+        Self { kind, anchor }
+    }
+
+    fn task_gid(&self) -> &str {
+        match &self.kind {
+            MenuKind::Field { task_gid, .. }
+            | MenuKind::Section { task_gid }
+            | MenuKind::Assignee { task_gid }
+            | MenuKind::Due { task_gid } => task_gid,
         }
     }
+}
+
+/// What picking a menu row does.
+enum MenuAction {
+    SetFieldOption(String),
+    MoveToSection(String),
+    Assign(Option<String>),
+    SetDue(DueUpdate),
 }
 
 /// How a due date reads and how it is coloured.
