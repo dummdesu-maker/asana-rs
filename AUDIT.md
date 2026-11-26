@@ -187,6 +187,15 @@ The container kind is stored with its gid; a My Tasks section move is refused
 before mutating; event drops warn and the channel is roomier; the suite gains
 echo, expired-token, Retry-After, palette-Enter and view-mode coverage.
 
+### Twentieth pass — unique ids and project-scoped chips
+
+Opening the drawer panicked in debug builds with "Duplicate a11y node id": the
+same chip id was rendered both in a row and in the drawer, and a field declared by
+two projects appeared twice inside the drawer. Every interactive element now
+carries a surface scope (row/card/drawer/project) in its id, including the menu
+triggers and due chips. List and board also filter chips to the fields the viewed
+project declares; the drawer still groups every project's fields.
+
 ### Nineteenth pass — projects group their fields
 
 The drawer's single Section row became a **Projects** block: one collapsible group

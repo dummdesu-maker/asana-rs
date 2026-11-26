@@ -457,7 +457,8 @@ Search, and one view toggle: its icon and tooltip name the mode it switches to
 
 **List view.** `v_virtual_list` with 46 px rows: a 16 px horizontal inset, a
 checkbox, a title capped at 460 px and truncated, up to two custom-field chips
-(Priority, Status) tinted with the enum option's Asana colour (four at most, then "+N"), a due chip,
+(Priority, Status) tinted with the enum option's Asana colour (four at most, then "+N"; only the
+fields the viewed project declares), a due chip,
 a subtask-count chip and the assignee cluster: a coloured initial plus the name,
 capped and truncated so it cannot crowd the title. The due chip reads Yesterday
 (red), Today (yellow), Tomorrow (green) and otherwise the short date ("Nov 30")

@@ -1517,7 +1517,7 @@ impl AppShell {
             // The date opens the calendar; the caret opens the quick choices.
             .child(
                 self.with_menu(
-                    &format!("due-{}", detail.gid),
+                    &format!("drawer-due-{}", detail.gid),
                     MenuKind::Due {
                         task_gid: detail.gid.clone(),
                     },
@@ -1547,7 +1547,7 @@ impl AppShell {
             )
             .child(
                 self.with_menu(
-                    &format!("assignee-{}", detail.gid),
+                    &format!("drawer-assignee-{}", detail.gid),
                     MenuKind::Assignee {
                         task_gid: detail.gid.clone(),
                     },
@@ -1586,6 +1586,7 @@ impl AppShell {
                     )
                     .child(div().flex_1().min_w(px(0.)).child(self.field_chip_for(
                         &detail.gid,
+                        &format!("drawer-{}", detail.gid),
                         field,
                         cx,
                     )))
@@ -2095,13 +2096,17 @@ impl AppShell {
         let border = cx.theme().border;
         // Priority, Status and friends, capped at four: the rest become "+N"
         // so the due date and the assignee always keep their space.
-        let field_chips: Vec<AnyElement> = task
+        let visible_fields: Vec<&FieldValue> = task
             .fields
             .iter()
-            .take(4)
-            .map(|field| self.field_chip_for(&task.gid, field, cx))
+            .filter(|field| self.field_in_view(field))
             .collect();
-        let extra_fields = task.fields.len().saturating_sub(4);
+        let field_chips: Vec<AnyElement> = visible_fields
+            .iter()
+            .take(4)
+            .map(|field| self.field_chip_for(&task.gid, &format!("row-{}", task.gid), field, cx))
+            .collect();
+        let extra_fields = visible_fields.len().saturating_sub(4);
         let selected = self.selected_task.as_deref() == Some(task.gid.as_str());
         let warning = cx.theme().warning;
         let success = cx.theme().success;
@@ -2170,7 +2175,7 @@ impl AppShell {
         .children((extra_fields > 0).then(|| more_chip(extra_fields, muted, chip_bg)))
         .child(
             self.with_menu(
-                &format!("section-{}", task.gid),
+                &format!("view-section-{}", task.gid),
                 MenuKind::Section {
                     task_gid: task.gid.clone(),
                 },
@@ -2184,7 +2189,7 @@ impl AppShell {
         )
         .children(due.map(|(text, tone)| {
             self.with_menu(
-                &format!("due-{}", task.gid),
+                &format!("view-due-{}", task.gid),
                 MenuKind::Due {
                     task_gid: task.gid.clone(),
                 },
@@ -2193,6 +2198,7 @@ impl AppShell {
                     text,
                     due_tone_colour(tone, warning, success, danger, plain),
                     chip_bg,
+                    "row",
                 ),
             )
         }))
@@ -2204,7 +2210,7 @@ impl AppShell {
         // owns what, and the screenshot column exists for the same reason.
         .child(
             self.with_menu(
-                &format!("assignee-{}", task.gid),
+                &format!("view-assignee-{}", task.gid),
                 MenuKind::Assignee {
                     task_gid: task.gid.clone(),
                 },
@@ -2301,6 +2307,7 @@ impl AppShell {
                     )
                     .child(div().flex_1().min_w(px(0.)).child(self.field_chip_for(
                         &detail.gid,
+                        &format!("drawer-{}-{}", detail.gid, project_gid),
                         field,
                         cx,
                     )))
@@ -2361,15 +2368,34 @@ impl AppShell {
         self.date_picker = Some(picker);
         self._date_subscription = Some(subscription);
     }
+    /// Whether a field is declared in the project being viewed.
+    fn field_in_view(&self, field: &FieldValue) -> bool {
+        let Some(container) = self.active_container.as_deref() else {
+            return true;
+        };
+        self.custom_fields
+            .iter()
+            .find(|definition| {
+                definition.gid == field.gid
+                    || (field.gid.is_empty() && definition.name == field.name)
+            })
+            .map(|definition| {
+                definition.projects.is_empty()
+                    || definition.projects.iter().any(|gid| gid == container)
+            })
+            .unwrap_or(true)
+    }
+
     /// The chip for a custom field: clickable when the field has options, in which
     /// case clicking opens the dropdown anchored at the click.
     fn field_chip_for(
         &self,
         task_gid: &str,
+        scope: &str,
         field: &FieldValue,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let chip = field_chip(field, task_gid);
+        let chip = field_chip(field, scope);
         let Some(definition) = self.custom_fields.iter().find(|definition| {
             // Older cached rows have no field gid; the name still matches.
             definition.gid == field.gid || (field.gid.is_empty() && definition.name == field.name)
@@ -2382,7 +2408,7 @@ impl AppShell {
         let task = task_gid.to_string();
         let field_gid = definition.gid.clone();
         self.with_menu(
-            &format!("field-{task}-{field_gid}"),
+            &format!("field-{scope}-{field_gid}"),
             MenuKind::Field {
                 task_gid: task,
                 field_gid,
@@ -2864,13 +2890,17 @@ impl AppShell {
         );
         let assignee = task.assignee_name.clone();
         let subtasks = task.num_subtasks;
-        let field_chips: Vec<AnyElement> = task
+        let visible_fields: Vec<&FieldValue> = task
             .fields
             .iter()
-            .take(4)
-            .map(|field| self.field_chip_for(&task.gid, field, cx))
+            .filter(|field| self.field_in_view(field))
             .collect();
-        let extra_fields = task.fields.len().saturating_sub(4);
+        let field_chips: Vec<AnyElement> = visible_fields
+            .iter()
+            .take(4)
+            .map(|field| self.field_chip_for(&task.gid, &format!("card-{}", task.gid), field, cx))
+            .collect();
+        let extra_fields = visible_fields.len().saturating_sub(4);
 
         let title = Label::new(task.name.clone()).text_sm().truncate();
         let title = if completed {
@@ -2914,7 +2944,7 @@ impl AppShell {
                         )
                         .children(due.map(|(text, tone)| {
                             self.with_menu(
-                                &format!("due-{}", task.gid),
+                                &format!("view-due-{}", task.gid),
                                 MenuKind::Due {
                                     task_gid: task.gid.clone(),
                                 },
@@ -2923,6 +2953,7 @@ impl AppShell {
                                     text,
                                     due_tone_colour(tone, warning, success, danger, plain),
                                     chip_bg,
+                                    "card",
                                 ),
                             )
                         }))
@@ -2934,7 +2965,7 @@ impl AppShell {
                         .child(div().flex_1())
                         .child(
                             self.with_menu(
-                                &format!("assignee-{}", task.gid),
+                                &format!("view-assignee-{}", task.gid),
                                 MenuKind::Assignee {
                                     task_gid: task.gid.clone(),
                                 },
@@ -3924,12 +3955,12 @@ fn avatar(name: &str, size: f32) -> AnyElement {
 }
 
 /// One custom-field value as a coloured chip, the way Asana colours its pills.
-fn field_chip(field: &FieldValue, task_gid: &str) -> Stateful<Div> {
+fn field_chip(field: &FieldValue, scope: &str) -> Stateful<Div> {
     let colour = crate::theme::annotation(field.color.as_deref().unwrap_or_default());
     h_flex()
         // A stateful id, so a card can attach a click to the chip itself.
         .id(ElementId::Name(
-            format!("field-{task_gid}-{}-{}", field.name, field.value).into(),
+            format!("field-{scope}-{}-{}", field.name, field.value).into(),
         ))
         .flex_shrink_0()
         .max_w(px(120.))
@@ -3941,7 +3972,7 @@ fn field_chip(field: &FieldValue, task_gid: &str) -> Stateful<Div> {
         .child(
             Label::new(field.value.clone())
                 .id(ElementId::Name(
-                    format!("field-{}-{}-{}", task_gid, field.name, field.value).into(),
+                    format!("field-label-{scope}-{}-{}", field.name, field.value).into(),
                 ))
                 .text_xs()
                 .font_weight(FontWeight::MEDIUM)
@@ -4077,7 +4108,7 @@ fn due_tone_colour(tone: DueTone, pending: Hsla, success: Hsla, danger: Hsla, pl
     }
 }
 
-fn due_chip(due: String, colour: Hsla, background: Hsla) -> AnyElement {
+fn due_chip(due: String, colour: Hsla, background: Hsla, scope: &str) -> AnyElement {
     let color = colour;
     h_flex()
         .flex_shrink_0()
@@ -4095,7 +4126,7 @@ fn due_chip(due: String, colour: Hsla, background: Hsla) -> AnyElement {
         )
         .child(
             Label::new(due.clone())
-                .id(ElementId::Name(format!("due-{due}").into()))
+                .id(ElementId::Name(format!("due-{scope}-{due}").into()))
                 .text_xs()
                 .text_color(color),
         )
