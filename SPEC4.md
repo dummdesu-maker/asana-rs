@@ -458,7 +458,10 @@ icon; the due label comes from the same helper as the list, so a task with a due
 Textarea editor; subtasks with per-row completion and inline creation; a comment
 feed and composer. Selecting a task mounts the pane immediately and shows a
 skeleton in place of the details until the payload arrives, so switching from one
-task to another swaps content instead of closing and reopening the drawer. Both composers empty themselves on submit, so a second press
+task to another swaps content instead of closing and reopening the drawer. A press
+that starts on a row or a card claims itself, so the outside-press close does not
+fire on the way to the click that switches tasks; only a press on genuinely empty
+chrome dismisses the pane. Both composers empty themselves on submit, so a second press
 cannot post the same text again. It closes on Esc, the
 close button, and a mouse-down anywhere outside it; clicks inside the drawer,
 including its Select popups, leave it open.
@@ -515,8 +518,8 @@ and view mode.
 ## 6. Acceptance gates
 
 These are the checks that must pass before a milestone is called done. They
-describe the current, runnable suite (75 tests: 23 transport, 17
-cache/optimistic/sync, 14 engine, 17 shell, 4 ranking), not an aspiration.
+describe the current, runnable suite (76 tests: 23 transport, 17
+cache/optimistic/sync, 14 engine, 18 shell, 4 ranking), not an aspiration.
 
 **Milestone 1 - transport.**
 

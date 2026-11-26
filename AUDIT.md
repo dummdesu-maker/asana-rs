@@ -26,12 +26,12 @@ polish/docs.
 |---|---|---|
 | Format | `cargo fmt --check` | clean |
 | Lints | `cargo clippy --workspace --all-targets -- -D warnings` | clean |
-| Tests | `cargo test --workspace` | 75 passed, 0 failed |
+| Tests | `cargo test --workspace` | 76 passed, 0 failed |
 | Build | `cargo build -p asana-app` | clean |
 | CLI | `asana-rs --print-db-path` | resolves the cache path |
 | Docs | no citation of a deleted spec, no broken code span | clean |
 
-Suite split: 23 transport, 17 cache/optimistic/sync, 14 engine, 17 shell, 4
+Suite split: 23 transport, 17 cache/optimistic/sync, 14 engine, 18 shell, 4
 ranking.
 
 ---
@@ -195,6 +195,14 @@ every switch. The drawer is now mounted from the moment a task is selected and
 renders a skeleton (header, title, property rows, description blocks) until the
 payload lands, so the width and chrome stay put. Test:
 `switching_tasks_keeps_the_drawer_open_with_a_skeleton`.
+
+The second half of the same bug was in the outside-press handler: the body pane
+closes the drawer on mouse-down, so pressing another row dismissed the pane
+before the row's click could switch to it. Rows and cards now claim the press,
+and the pane consumes the claim before deciding to close. Test:
+`a_press_on_a_task_does_not_close_the_drawer`. (Simulated mouse events do not
+reach this test harness — a click on the sidebar has no effect either — so the
+claim is exercised through the same function the pane calls.)
 
 ### Fourth pass — the Inbox
 

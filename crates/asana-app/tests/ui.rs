@@ -934,3 +934,43 @@ fn switching_tasks_keeps_the_drawer_open_with_a_skeleton(cx: &mut TestAppContext
         "the detail replaces the skeleton in place"
     );
 }
+
+/// A press that starts on a task row is a switch, not a dismissal: the drawer must
+/// survive it, and only a genuine outside press closes it.
+#[gpui_kit::test]
+fn a_press_on_a_task_does_not_close_the_drawer(cx: &mut TestAppContext) {
+    let (window, shell) = open_shell(cx, fake_core());
+    shell.update(cx, |view, _| view.request_task("t1".into()));
+    apply(
+        cx,
+        window,
+        &shell,
+        CoreEvent::TaskDetailLoaded {
+            requested_gid: "t1".into(),
+            task: detail("t1", "Ship it"),
+            subtasks: Vec::new(),
+            stories: Vec::new(),
+        },
+    );
+    assert_eq!(
+        shell.update(cx, |view, _| view.selected_task().map(str::to_string)),
+        Some("t1".to_string())
+    );
+
+    // The row claims the press before it bubbles to the body pane.
+    shell.update(cx, |view, _| view.note_task_press());
+    shell.update(cx, |view, cx| view.press_outside(cx));
+    assert_eq!(
+        shell.update(cx, |view, _| view.selected_task().map(str::to_string)),
+        Some("t1".to_string()),
+        "a press on a row must not close the drawer"
+    );
+
+    // A real press outside still closes it, and the claim does not linger.
+    shell.update(cx, |view, cx| view.press_outside(cx));
+    assert_eq!(
+        shell.update(cx, |view, _| view.selected_task().map(str::to_string)),
+        None,
+        "a press outside the drawer still closes it"
+    );
+}

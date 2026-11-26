@@ -145,6 +145,9 @@ pub struct AppShell {
     _section_subscription: Option<Subscription>,
     pickers_preselected: bool,
     pending_toasts: Vec<(ToastLevel, String)>,
+    /// Set by a press that starts on a task row or card, so the body pane does not
+    /// treat it as a press outside the drawer.
+    drawer_press_claimed: bool,
     /// Enter pressed somewhere; resolved by the next render, which has a window.
     pending_submit: Option<PendingSubmit>,
     _activation: Option<Subscription>,
@@ -259,6 +262,7 @@ impl AppShell {
             _section_subscription: None,
             pickers_preselected: false,
             pending_toasts: Vec::new(),
+            drawer_press_claimed: false,
             pending_submit: None,
             _pat_subscription: Some(pat_subscription),
             _subtask_subscription: Some(subtask_subscription),
@@ -808,6 +812,37 @@ impl AppShell {
         cx.notify();
     }
 
+    /// Records a press that started on a task row (UI tests only).
+    #[doc(hidden)]
+    pub fn note_task_press(&mut self) {
+        self.claim_drawer_press();
+    }
+
+    /// Runs the press-outside decision (UI tests only).
+    #[doc(hidden)]
+    pub fn press_outside(&mut self, cx: &mut Context<Self>) {
+        self.press_outside_drawer(cx);
+    }
+
+    /// Records that the current press started on a task row or card.
+    fn claim_drawer_press(&mut self) {
+        self.drawer_press_claimed = true;
+    }
+
+    /// What a press outside the drawer does: close it, unless the press started
+    /// on a row, which is a task switch and not a dismissal.
+    ///
+    /// Rows claim the press on mouse-down, before this bubbles, so the drawer
+    /// never unmounts between clicking one task and clicking the next.
+    fn press_outside_drawer(&mut self, cx: &mut Context<Self>) {
+        if std::mem::take(&mut self.drawer_press_claimed) {
+            return;
+        }
+        if self.selected_task.is_some() {
+            self.close_drawer(cx);
+        }
+    }
+
     /// Marks one Activity row read (UI tests drive this).
     #[doc(hidden)]
     pub fn mark_item_read(&mut self, gid: &str, cx: &mut Context<Self>) {
@@ -1273,6 +1308,10 @@ impl AppShell {
                             .text_color(muted)
                             .into_any_element()
                     }))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, _| this.claim_drawer_press()),
+                    )
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.close_palette(cx);
                         this.open_task(gid.clone(), window, cx);
@@ -2070,6 +2109,13 @@ impl AppShell {
             row = row.bg(accent);
         }
 
+        // Claim the press: a click that starts on a row switches the drawer, it
+        // does not dismiss it. The body pane checks this before closing.
+        row = row.on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|this, _, _, _| this.claim_drawer_press()),
+        );
+
         row.on_click(cx.listener({
             let gid = task.gid.clone();
             move |this, _, window, cx| this.open_task(gid.clone(), window, cx)
@@ -2273,7 +2319,11 @@ impl AppShell {
                 ),
             );
 
-        card.on_click(
+        card.on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|this, _, _, _| this.claim_drawer_press()),
+        )
+        .on_click(
             cx.listener(move |this, _, window, cx| this.open_task(open_gid.clone(), window, cx)),
         )
         .into_any_element()
@@ -2834,11 +2884,7 @@ impl Render for AppShell {
                     .h_full()
                     .on_mouse_down(
                         MouseButton::Left,
-                        cx.listener(|this, _, _, cx| {
-                            if this.selected_task.is_some() {
-                                this.close_drawer(cx);
-                            }
-                        }),
+                        cx.listener(|this, _, _, cx| this.press_outside_drawer(cx)),
                     )
                     .opacity(if self.syncing { 0.55 } else { 1.0 })
                     .child(body),
