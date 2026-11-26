@@ -482,10 +482,11 @@ acceptance path.
 
 **Drawer.** Fixed width clamped to 300-440 px from the viewport (**[DEFERRED]**:
 user-resizable). Property rows for due date, assignee and section with a leading
-icon. The due, assignee and section rows open the same dropdown as the custom
-fields: due offers Today, Tomorrow, Next week and Clear; assignee lists Unassigned
-plus the workspace users; section lists the project's sections with the current
-one checked. Custom
+icon. The due row is the calendar picker again: clicking the date opens the
+calendar (formatted `%Y-%m-%d`), and a caret beside it opens the quick menu
+(Today, Tomorrow, Next week, Clear). Assignee and section open the same dropdown
+as the custom fields: Unassigned plus the workspace users, and the project's
+sections with the current one checked. Custom
 fields render under the section row, up to six: a chip whose field has options is
 clickable and opens a dropdown anchored at the click (the same dropdown serves
 the list and the board; it is drawn in a `deferred` overlay, because absolute

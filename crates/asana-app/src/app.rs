@@ -20,6 +20,7 @@ use gpui_kit::component::{
     ActiveTheme as _, Icon,
     button::{Button, ButtonVariants as _},
     checkbox::Checkbox,
+    date_picker::{DatePicker, DatePickerEvent, DatePickerState, DateTime as PickerDateTime},
     h_flex,
     input::{Input, InputEvent, InputState, Textarea, TextareaState},
     label::Label,
@@ -139,6 +140,9 @@ pub struct AppShell {
     custom_fields: Vec<CustomFieldDefinition>,
     /// The open dropdown menu, and where the click landed.
     field_menu: Option<OptionMenu>,
+    /// The calendar under the drawer's due row.
+    date_picker: Option<Entity<DatePickerState>>,
+    _date_subscription: Option<Subscription>,
     show_inbox: bool,
     inbox_source: InboxSource,
     inbox_filter: InboxFilter,
@@ -247,6 +251,8 @@ impl AppShell {
             inbox_error: None,
             custom_fields: Vec::new(),
             field_menu: None,
+            date_picker: None,
+            _date_subscription: None,
             show_inbox: false,
             inbox_source: InboxSource::Activity,
             inbox_filter: InboxFilter::Inbox,
@@ -944,8 +950,11 @@ impl AppShell {
 
     // ---------------------------------------------------------------- drawer
 
-    fn open_task(&mut self, task_gid: String, _window: &mut Window, cx: &mut Context<Self>) {
+    fn open_task(&mut self, task_gid: String, window: &mut Window, cx: &mut Context<Self>) {
         self.request_task(task_gid);
+        self.date_picker = None;
+        self._date_subscription = None;
+        self.build_date_picker(window, cx);
         cx.notify();
     }
 
@@ -1261,7 +1270,7 @@ impl AppShell {
 
     fn render_drawer(
         &mut self,
-        _window: &mut Window,
+        window: &mut Window,
         layout: &Layout,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
@@ -1484,6 +1493,9 @@ impl AppShell {
                 )
             })
             .unwrap_or(muted);
+        if self.date_picker.is_none() {
+            self.build_date_picker(window, cx);
+        }
         let due_control = h_flex()
             .gap_2()
             .items_center()
@@ -1494,15 +1506,29 @@ impl AppShell {
                     .text_color(due_colour),
             )
             .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .children(self.date_picker.clone().map(|picker| {
+                        DatePicker::new(&picker)
+                            .appearance(false)
+                            .placeholder(due_text.clone())
+                            .cursor_pointer()
+                            .into_any_element()
+                    })),
+            )
+            // The date opens the calendar; the caret opens the quick choices.
+            .child(
                 self.with_menu(
                     &format!("due-{}", detail.gid),
                     MenuKind::Due {
                         task_gid: detail.gid.clone(),
                     },
                     cx,
-                    Label::new(due_text.clone())
-                        .text_sm()
-                        .text_color(due_colour)
+                    Icon::new(IconName::ChevronDown)
+                        .w(px(14.))
+                        .h(px(14.))
+                        .text_color(muted)
                         .into_any_element(),
                 ),
             )
@@ -2168,7 +2194,34 @@ impl AppShell {
         .into_any_element()
     }
 
-    /// Moves a task to the next section in the current project, wrapping around.
+    /// Builds the calendar used by the drawer's due row.
+    fn build_date_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Match the format the rest of the app shows for due dates.
+        let picker = cx.new(|cx| DatePickerState::new(window, cx).date_format("%Y-%m-%d"));
+        let subscription = cx.subscribe(&picker, |this, _picker, event: &DatePickerEvent, cx| {
+            let DatePickerEvent::Change(value) = event;
+            let Some(task_gid) = this.selected_task.clone() else {
+                return;
+            };
+            let due = match value {
+                PickerDateTime::Single(Some(value)) => {
+                    DueUpdate::Date(value.date().strftime("%Y-%m-%d").to_string())
+                }
+                PickerDateTime::Single(None) | PickerDateTime::Range(None, _) => DueUpdate::Clear,
+                _ => return,
+            };
+            this.send(CoreCommand::UpdateTask {
+                task_gid,
+                name: None,
+                notes: None,
+                due: Some(due),
+                assignee_gid: None,
+            });
+            cx.notify();
+        });
+        self.date_picker = Some(picker);
+        self._date_subscription = Some(subscription);
+    }
     /// The chip for a custom field: clickable when the field has options, in which
     /// case clicking opens the dropdown anchored at the click.
     fn field_chip_for(

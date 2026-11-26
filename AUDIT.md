@@ -187,6 +187,13 @@ The container kind is stored with its gid; a My Tasks section move is refused
 before mutating; event drops warn and the channel is roomier; the suite gains
 echo, expired-token, Retry-After, palette-Enter and view-mode coverage.
 
+### Sixteenth pass — the due selector is a calendar again
+
+Replacing the inline picker with a quick menu removed arbitrary dates. The drawer's
+due row is the calendar picker again (its trigger shows the date, clicking opens
+the calendar), and a caret beside it still opens the quick menu, so both are one
+click away. open_task rebuilds the picker per task; closing the drawer drops it.
+
 ### Fifteenth pass — one dropdown for sections, dates and people
 
 The move button jumped to the next section; it now opens a section list with the
