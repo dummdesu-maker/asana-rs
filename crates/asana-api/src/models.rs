@@ -113,6 +113,13 @@ pub struct CustomFieldDefinition {
     pub enum_options: Vec<EnumOption>,
 }
 
+/// One custom field enabled on a project, with the field itself.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct CustomFieldSetting {
+    #[serde(default)]
+    pub custom_field: Option<CustomFieldDefinition>,
+}
+
 /// Asana task.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub struct Task {

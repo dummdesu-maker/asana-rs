@@ -14,9 +14,9 @@ pub mod models;
 pub use client::{AsanaClient, ContainerKind, DueField, EventsPage, NewTask, TaskPatch};
 pub use error::{ApiError, AsanaErrorDetail, SyncError};
 pub use models::{
-    CustomField, CustomFieldDefinition, EnumOption, Event, EventResource, MarkNotificationsResult,
-    Membership, NamedResource, NextPage, Notification, Project, Section, Story, StoryRef, Task,
-    User, UserTaskList, Workspace,
+    CustomField, CustomFieldDefinition, CustomFieldSetting, EnumOption, Event, EventResource,
+    MarkNotificationsResult, Membership, NamedResource, NextPage, Notification, Project, Section,
+    Story, StoryRef, Task, User, UserTaskList, Workspace,
 };
 
 /// Base URL of the Asana API.

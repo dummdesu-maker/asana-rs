@@ -731,3 +731,31 @@ async fn updating_a_task_sets_custom_fields_by_gid() {
         Some("High")
     );
 }
+
+/// Project-local fields come from the project settings endpoint.
+#[tokio::test]
+async fn lists_project_custom_field_settings() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/projects/p1/custom_field_settings"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": [{
+                "gid": "cfs1",
+                "custom_field": {
+                    "gid": "cf1", "name": "Stage", "type": "enum",
+                    "enum_options": [{ "gid": "o1", "name": "Doing", "color": "blue" }]
+                }
+            }]
+        })))
+        .mount(&server)
+        .await;
+
+    let settings = client(&server)
+        .project_custom_fields("p1")
+        .await
+        .expect("settings");
+    assert_eq!(settings.len(), 1);
+    let field = settings[0].custom_field.as_ref().expect("field");
+    assert_eq!(field.name.as_deref(), Some("Stage"));
+    assert_eq!(field.enum_options[0].name.as_deref(), Some("Doing"));
+}

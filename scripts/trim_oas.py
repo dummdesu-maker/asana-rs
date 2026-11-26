@@ -45,6 +45,7 @@ KEEP_OPERATIONS = {
     "/workspaces": ("get",),
     "/workspaces/{workspace_gid}/users": ("get",),
     "/workspaces/{workspace_gid}/projects": ("get", "post"),
+    "/projects/{project_gid}/custom_field_settings": ("get",),
     "/projects/{project_gid}/sections": ("get", "post"),
     "/projects/{project_gid}/tasks": ("get",),
     "/sections/{section_gid}/addTask": ("post",),

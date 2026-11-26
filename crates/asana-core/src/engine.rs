@@ -666,6 +666,10 @@ impl Engine {
                 self.emit(CoreEvent::CustomFieldsLoaded {
                     fields: self.custom_fields.clone(),
                 });
+                tracing::debug!(
+                    count = self.custom_fields.len(),
+                    "workspace custom field definitions loaded"
+                );
             }
             Err(err) => self.handle_api_error(&err, "could not list custom fields"),
         }
@@ -1524,6 +1528,53 @@ impl Engine {
         self.set_notifications_read(gids, false);
     }
 
+    /// Merges a project's custom-field definitions into the workspace's.
+    ///
+    /// Asana keeps workspace library fields and project-local fields in two
+    /// places; a chip is only editable once both have been read.
+    async fn refresh_project_fields(&mut self, client: &AsanaClient, project_gid: &str) {
+        let Ok(settings) = client.project_custom_fields(project_gid).await else {
+            return;
+        };
+        let mut changed = false;
+        for setting in settings {
+            let Some(definition) = setting.custom_field.as_ref().and_then(field_definition) else {
+                continue;
+            };
+            match self
+                .custom_fields
+                .iter_mut()
+                .find(|existing| existing.gid == definition.gid)
+            {
+                Some(existing) => {
+                    if *existing != definition {
+                        *existing = definition;
+                        changed = true;
+                    }
+                }
+                None => {
+                    self.custom_fields.push(definition);
+                    changed = true;
+                }
+            }
+        }
+        if changed {
+            if let Some(workspace) = self.workspace_gid.clone()
+                && let Ok(json) = serde_json::to_string(&self.custom_fields)
+            {
+                let _ = self.db.set_setting(&custom_fields_key(&workspace), &json);
+            }
+            self.emit(CoreEvent::CustomFieldsLoaded {
+                fields: self.custom_fields.clone(),
+            });
+        }
+        tracing::debug!(
+            count = self.custom_fields.len(),
+            project = project_gid,
+            "custom field definitions ready"
+        );
+    }
+
     /// Sets a custom field, optimistically then on the server.
     ///
     /// The definition's kind decides the wire shape: a string for enum/text/date,
@@ -1629,7 +1680,7 @@ impl Engine {
         let result: Result<(), ApiError> = match &container {
             Container::Project { gid } => {
                 let sections = client.sections(gid).await;
-                match sections {
+                let result = match sections {
                     Ok(sections) => {
                         if let Err(err) = self.db.replace_sections(gid, &sections) {
                             self.toast(ToastLevel::Error, format!("cache write failed: {err}"));
@@ -1643,7 +1694,9 @@ impl Engine {
                     // No early return: `syncing` is reset once, below, or the
                     // sidebar would claim "Syncing..." forever.
                     Err(error) => Err(error),
-                }
+                };
+                self.refresh_project_fields(&client, gid).await;
+                result
             }
             Container::UserTaskList { gid } => {
                 client.user_task_list_tasks(gid).await.map(|tasks| {

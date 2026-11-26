@@ -120,14 +120,15 @@ local scorer in `crates/asana-app/src/search.rs` (see 5.2).
 - The upstream document is vendored at a pinned commit with its SHA-256 and
   licence recorded in `specs/SOURCE.md`. The upstream licence is **MIT**.
 - `scripts/trim_oas.py` deterministically subsets the document: two runs are
-  byte-identical, and the trimmed copy has **41 paths and 113 components**
-  (86 schemas, 19 parameters, 6 responses, 2 security schemes), 13 tags and about
-  866 KB. Selection is per operation. The list is a development superset: the
+  byte-identical, and the trimmed copy has **42 paths and 113 components**
+  (86 schemas, 19 parameters, 6 responses, 2 security schemes), 14 tags and about
+  881 KB. Selection is per operation. The list is a development superset: the
   operations the client calls today plus the ones its next features are expected
   to need, so a codegen run already covers project detail, section editing, task
   delete and duplicate, followers, dependencies, tags, favourites, comment
   editing, project members, task counts, server typeahead, the Notifications API
-  and the workspace custom-field definitions the drawer edits. It also keeps the
+  and the two custom-field definition lists (workspace and project) the drawer
+  edits with. It also keeps the
   security schemes the operations require and the tag definitions they are filed
   under, because a `$ref`-only closure drops both.
 - The trimmer refuses to write a document whose references do not resolve, whose
@@ -489,7 +490,11 @@ clickable and opens a dropdown anchored at the click (the same dropdown serves
 the list and the board), choosing an option sends `SetCustomField` with one
 option, which updates the cache optimistically and `PUT`s the field gid or an
 array for a multi-select; text, number and date fields are read-only chips. A
-cached field without a gid still matches its definition by name. The pane is
+cached field without a gid still matches its definition by name. Definitions come
+from both `GET /workspaces/{gid}/custom_fields` and
+`GET /projects/{gid}/custom_field_settings`, because Asana keeps library and
+project-local fields in separate lists; the two are merged by field gid and
+cached per workspace. The pane is
 clipped and its content sits in an absolutely sized scroll box, so a long detail
 scrolls and never paints over the status footer. The definitions come from
 `GET /workspaces/{gid}/custom_fields` and are cached per workspace, so the
@@ -570,7 +575,7 @@ and view mode.
 ## 6. Acceptance gates
 
 These are the checks that must pass before a milestone is called done. They
-describe the current, runnable suite (94 tests: 26 transport, 18
+describe the current, runnable suite (95 tests: 27 transport, 18
 cache/optimistic/sync, 15 engine, 27 shell, 8 app unit — 4 ranking and 4 Inbox
 labels), not an aspiration.
 
@@ -721,8 +726,8 @@ Each correction is grounded in a measurement, the vendored OAS, or the code.
 
 - Pinned commit `466e40b476c01ed5e50543a5616bc83d136aba14`, SHA-256
   `48609ae9b7e203fc352cc47f72ac8804aba491ddf1409ec873480f2278ae6131`, 3.5 MB.
-- 41 paths and 113 components after trimming (86 schemas, 19 parameters, 6
-  responses, 2 security schemes), 13 tags, about 866 KB; byte-identical across
+- 42 paths and 113 components after trimming (86 schemas, 19 parameters, 6
+  responses, 2 security schemes), 14 tags, about 881 KB; byte-identical across
   runs. The keep list is a development superset, selected per operation.
 - The Notifications API is declared and public: `GET /users/{user_gid}/notifications`
   (scope `notifications:read`, workspace required, newest-first, active and

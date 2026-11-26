@@ -13,8 +13,8 @@ use tracing::{debug, warn};
 
 use crate::error::{ApiError, AsanaErrorDetail, SyncError};
 use crate::models::{
-    CustomFieldDefinition, DataEnvelope, Event, MarkNotificationsResult, Notification, Project,
-    Section, Story, Task, User, UserTaskList, Workspace,
+    CustomFieldDefinition, CustomFieldSetting, DataEnvelope, Event, MarkNotificationsResult,
+    Notification, Project, Section, Story, Task, User, UserTaskList, Workspace,
 };
 use crate::{BASE_URL, TASK_DETAIL_FIELDS, TASK_LIST_FIELDS};
 
@@ -334,6 +334,27 @@ impl AsanaClient {
         let path = format!("/workspaces/{workspace_gid}/custom_fields");
         self.get_paginated(&path, &[("opt_fields", Self::CUSTOM_FIELD_FIELDS)])
             .await
+    }
+
+    /// `GET /projects/{gid}/custom_field_settings`.
+    ///
+    /// Project-local fields live here, not in the workspace list, so the drawer
+    /// needs both to make every chip editable.
+    pub async fn project_custom_fields(
+        &self,
+        project_gid: &str,
+    ) -> Result<Vec<CustomFieldSetting>, ApiError> {
+        let path = format!("/projects/{project_gid}/custom_field_settings");
+        self.get_paginated(
+            &path,
+            &[
+                (
+                    "opt_fields",
+                    "custom_field.gid,custom_field.name,custom_field.type,                     custom_field.enum_options.gid,custom_field.enum_options.name,                     custom_field.enum_options.color",
+                ),
+            ],
+        )
+        .await
     }
 
     /// Marks notifications read (`read`) or unread, reporting the gids that failed.
