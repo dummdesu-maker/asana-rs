@@ -26,12 +26,12 @@ polish/docs.
 |---|---|---|
 | Format | `cargo fmt --check` | clean |
 | Lints | `cargo clippy --workspace --all-targets -- -D warnings` | clean |
-| Tests | `cargo test --workspace` | 96 passed, 0 failed |
+| Tests | `cargo test --workspace` | 97 passed, 0 failed |
 | Build | `cargo build -p asana-app` | clean |
 | CLI | `asana-rs --print-db-path` | resolves the cache path |
 | Docs | no citation of a deleted spec, no broken code span | clean |
 
-Suite split: 27 transport, 18 cache/optimistic/sync, 15 engine, 28 shell, 8 app
+Suite split: 27 transport, 18 cache/optimistic/sync, 15 engine, 29 shell, 8 app
 unit (4 ranking, 4 Inbox labels).
 
 ---
@@ -186,6 +186,16 @@ copy-paste section banners are gone.
 The container kind is stored with its gid; a My Tasks section move is refused
 before mutating; event drops warn and the channel is roomier; the suite gains
 echo, expired-token, Retry-After, palette-Enter and view-mode coverage.
+
+### Nineteenth pass — projects group their fields
+
+The drawer's single Section row became a **Projects** block: one collapsible group
+per project, a section control beside each name, and that project's custom fields
+under it, still edited through the shared dropdown. Definitions now record which
+project declared them, so the grouping is real rather than every field repeated.
+Caveat: other projects' section names are not fetched (their rows show "-"), and
+project attribution exists only for projects whose settings have been read. Test:
+the group collapses and expands.
 
 ### Eighteenth pass — header cleanup and copy link
 

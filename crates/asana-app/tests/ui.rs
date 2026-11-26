@@ -1248,6 +1248,8 @@ fn a_board_chip_cycles_the_next_option(cx: &mut TestAppContext) {
                         color: Some("magenta".into()),
                     },
                 ],
+
+                projects: Vec::new(),
             }],
         },
     );
@@ -1351,6 +1353,8 @@ fn a_field_opens_a_dropdown(cx: &mut TestAppContext) {
                         color: Some("magenta".into()),
                     },
                 ],
+
+                projects: Vec::new(),
             }],
         },
     );
@@ -1412,4 +1416,70 @@ fn copying_a_task_link_uses_the_asana_url(cx: &mut TestAppContext) {
         item.text().as_deref(),
         Some("https://app.asana.com/0/0/t1/f")
     );
+}
+
+/// Projects in the drawer collapse individually and group their fields.
+#[gpui_kit::test]
+fn the_drawer_groups_fields_by_project(cx: &mut TestAppContext) {
+    let (window, shell) = open_shell(cx, fake_core());
+
+    apply(
+        cx,
+        window,
+        &shell,
+        CoreEvent::CustomFieldsLoaded {
+            fields: vec![CustomFieldDefinition {
+                gid: "cf1".into(),
+                name: "Priority".into(),
+                kind: Some("enum".into()),
+                options: vec![FieldOption {
+                    gid: "o1".into(),
+                    name: "Low".into(),
+                    color: Some("green".into()),
+                }],
+                projects: vec!["p1".into()],
+            }],
+        },
+    );
+    shell.update(cx, |view, _| view.request_task("t1".into()));
+    let mut task = detail("t1", "Task 1");
+    task.projects = vec![
+        asana_core::ProjectRef {
+            gid: "p1".into(),
+            name: "Marco's first project".into(),
+        },
+        asana_core::ProjectRef {
+            gid: "p2".into(),
+            name: "Test".into(),
+        },
+    ];
+    task.section_gid = Some("s1".into());
+    task.fields = vec![FieldValue {
+        gid: "cf1".into(),
+        name: "Priority".into(),
+        value: "Low".into(),
+        color: Some("green".into()),
+    }];
+    apply(
+        cx,
+        window,
+        &shell,
+        CoreEvent::TaskDetailLoaded {
+            requested_gid: "t1".into(),
+            task,
+            subtasks: Vec::new(),
+            stories: Vec::new(),
+        },
+    );
+
+    shell.update(cx, |view, cx| view.toggle_project("p1", cx));
+    assert!(shell.update(cx, |view, _| view.project_collapsed("p1")));
+    shell.update(cx, |view, cx| view.toggle_project("p1", cx));
+    assert!(!shell.update(cx, |view, _| view.project_collapsed("p1")));
+
+    cx.update_window(window.into(), |_, window, cx| {
+        shell.update(cx, |_view, cx| cx.notify());
+        window.refresh();
+    })
+    .expect("render the grouped projects");
 }

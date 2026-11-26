@@ -113,6 +113,7 @@ fn field_definition(
         name,
         kind: definition.field_type.clone(),
         options,
+        projects: Vec::new(),
     })
 }
 
@@ -1547,12 +1548,25 @@ impl Engine {
                 .find(|existing| existing.gid == definition.gid)
             {
                 Some(existing) => {
-                    if *existing != definition {
-                        *existing = definition;
+                    // Remember which project declared it, so the drawer can group.
+                    if !existing.projects.iter().any(|gid| gid == project_gid)
+                        && existing.projects != definition.projects
+                    {
+                        existing.projects.push(project_gid.to_string());
+                        changed = true;
+                    }
+                    if existing.options.is_empty() && !definition.options.is_empty() {
+                        existing.options = definition.options.clone();
+                        changed = true;
+                    }
+                    if existing.kind.is_none() {
+                        existing.kind = definition.kind.clone();
                         changed = true;
                     }
                 }
                 None => {
+                    let mut definition = definition;
+                    definition.projects.push(project_gid.to_string());
                     self.custom_fields.push(definition);
                     changed = true;
                 }

@@ -140,6 +140,8 @@ pub struct AppShell {
     custom_fields: Vec<CustomFieldDefinition>,
     /// The open dropdown menu, and where the click landed.
     field_menu: Option<OptionMenu>,
+    /// Projects whose field list the drawer has collapsed.
+    collapsed_projects: Vec<String>,
     /// The calendar under the drawer's due row.
     date_picker: Option<Entity<DatePickerState>>,
     _date_subscription: Option<Subscription>,
@@ -251,6 +253,7 @@ impl AppShell {
             inbox_error: None,
             custom_fields: Vec::new(),
             field_menu: None,
+            collapsed_projects: Vec::new(),
             date_picker: None,
             _date_subscription: None,
             show_inbox: false,
@@ -1557,46 +1560,13 @@ impl AppShell {
             )
             .into_any_element();
 
-        let section_name = detail
-            .section_gid
-            .as_ref()
-            .and_then(|gid| {
-                self.sections
-                    .iter()
-                    .find(|section| &section.gid == gid)
-                    .map(|section| section.name.clone())
-            })
-            .unwrap_or_else(|| "No section".to_string());
-        let section_control = h_flex()
-            .gap_2()
-            .items_center()
-            .child(
-                Icon::new(IconName::Hash)
-                    .w(px(14.))
-                    .h(px(14.))
-                    .text_color(muted),
-            )
-            .child(
-                self.with_menu(
-                    &format!("section-{}", detail.gid),
-                    MenuKind::Section {
-                        task_gid: detail.gid.clone(),
-                    },
-                    cx,
-                    Label::new(section_name)
-                        .text_sm()
-                        .text_color(muted)
-                        .into_any_element(),
-                ),
-            )
-            .into_any_element();
-
         // Custom fields: a name column plus the chip; clicking a chip with
         // options opens the dropdown.
+        let flat_limit = if detail.projects.is_empty() { 6 } else { 0 };
         let field_rows: Vec<AnyElement> = detail
             .fields
             .iter()
-            .take(6)
+            .take(flat_limit)
             .map(|field| {
                 h_flex()
                     .gap_3()
@@ -1637,6 +1607,95 @@ impl AppShell {
                 )
                 .into_any_element()
         };
+
+        // One collapsible group per project, each with its own section and the
+        // fields that project declares.
+        let mut project_rows: Vec<AnyElement> = Vec::new();
+        if !detail.projects.is_empty() {
+            project_rows.push(section_label(IconName::ListChecks, "Projects"));
+            for project in &detail.projects {
+                let collapsed = self
+                    .collapsed_projects
+                    .iter()
+                    .any(|gid| gid == &project.gid);
+                let is_active = self.active_container.as_deref() == Some(project.gid.as_str());
+                let section_name = if is_active {
+                    detail
+                        .section_gid
+                        .as_ref()
+                        .and_then(|gid| {
+                            self.sections
+                                .iter()
+                                .find(|section| &section.gid == gid)
+                                .map(|section| section.name.clone())
+                        })
+                        .unwrap_or_else(|| "No section".to_string())
+                } else {
+                    "-".to_string()
+                };
+                let toggle_gid = project.gid.clone();
+                let mut header = h_flex()
+                    .id(ElementId::Name(
+                        format!("project-row-{}", project.gid).into(),
+                    ))
+                    .w_full()
+                    .gap_2()
+                    .py_2()
+                    .items_center()
+                    .border_b_1()
+                    .border_color(border)
+                    .child(
+                        button(ElementId::Name(
+                            format!("project-toggle-{}", project.gid).into(),
+                        ))
+                        .icon(if collapsed {
+                            IconName::ChevronRight
+                        } else {
+                            IconName::ChevronDown
+                        })
+                        .compact()
+                        .ghost()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.toggle_project_collapsed(&toggle_gid, cx);
+                        })),
+                    )
+                    .child(
+                        div()
+                            .w(px(14.))
+                            .h(px(14.))
+                            .rounded_sm()
+                            .flex_shrink_0()
+                            .bg(crate::theme::avatar(&project.name).0),
+                    )
+                    .child(
+                        Label::new(project.name.clone())
+                            .text_sm()
+                            .font_weight(FontWeight::MEDIUM),
+                    )
+                    .child(div().flex_1());
+                if is_active {
+                    header = header.child(
+                        self.with_menu(
+                            &format!("project-section-{}", project.gid),
+                            MenuKind::Section {
+                                task_gid: detail.gid.clone(),
+                            },
+                            cx,
+                            Label::new(section_name)
+                                .text_xs()
+                                .text_color(muted)
+                                .into_any_element(),
+                        ),
+                    );
+                } else {
+                    header = header.child(Label::new(section_name).text_xs().text_color(muted));
+                }
+                project_rows.push(header.into_any_element());
+                if !collapsed {
+                    project_rows.extend(self.field_rows_for_project(&detail, &project.gid, cx));
+                }
+            }
+        }
 
         Some(
             div()
@@ -1681,13 +1740,7 @@ impl AppShell {
                             border,
                             muted,
                         ))
-                        .child(property_row(
-                            IconName::Hash,
-                            "Section",
-                            section_control,
-                            border,
-                            muted,
-                        ))
+                        .children(project_rows)
                         .children(field_rows)
                         .child(section_label(IconName::Type, "Description"))
                         .child(notes_area)
@@ -2185,6 +2238,87 @@ impl AppShell {
             ),
         )
         .into_any_element()
+    }
+
+    /// Toggles one project group in the drawer.
+    fn toggle_project_collapsed(&mut self, project_gid: &str, cx: &mut Context<Self>) {
+        if let Some(index) = self
+            .collapsed_projects
+            .iter()
+            .position(|gid| gid == project_gid)
+        {
+            self.collapsed_projects.remove(index);
+        } else {
+            self.collapsed_projects.push(project_gid.to_string());
+        }
+        cx.notify();
+    }
+
+    /// The field rows that belong to one project, editable in place.
+    fn field_rows_for_project(
+        &self,
+        detail: &TaskDetail,
+        project_gid: &str,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        detail
+            .fields
+            .iter()
+            .filter(|field| {
+                self.custom_fields
+                    .iter()
+                    .find(|definition| {
+                        definition.gid == field.gid
+                            || (field.gid.is_empty() && definition.name == field.name)
+                    })
+                    .map(|definition| {
+                        definition.projects.is_empty()
+                            || definition.projects.iter().any(|gid| gid == project_gid)
+                    })
+                    .unwrap_or(true)
+            })
+            .take(6)
+            .map(|field| {
+                h_flex()
+                    .gap_3()
+                    .py_2()
+                    .items_center()
+                    .border_b_1()
+                    .border_color(cx.theme().border)
+                    .child(
+                        div().w(px(104.)).flex_shrink_0().child(
+                            Label::new(field.name.clone())
+                                .id(ElementId::Name(
+                                    format!(
+                                        "field-label-{}-{}-{}",
+                                        detail.gid, project_gid, field.name
+                                    )
+                                    .into(),
+                                ))
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground),
+                        ),
+                    )
+                    .child(div().flex_1().min_w(px(0.)).child(self.field_chip_for(
+                        &detail.gid,
+                        field,
+                        cx,
+                    )))
+                    .into_any_element()
+            })
+            .collect()
+    }
+
+    /// Toggles one project group (UI tests drive this).
+    #[doc(hidden)]
+    pub fn toggle_project(&mut self, project_gid: &str, cx: &mut Context<Self>) {
+        self.toggle_project_collapsed(project_gid, cx);
+    }
+
+    /// Whether the drawer has collapsed one project group.
+    #[doc(hidden)]
+    pub fn project_collapsed(&self, project_gid: &str) -> bool {
+        self.collapsed_projects.iter().any(|gid| gid == project_gid)
     }
 
     /// Copies the open task's web link.

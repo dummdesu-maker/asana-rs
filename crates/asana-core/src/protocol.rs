@@ -178,6 +178,9 @@ pub struct CustomFieldDefinition {
     /// Asana's type name: enum, multi_enum, text, number, date, people.
     pub kind: Option<String>,
     pub options: Vec<FieldOption>,
+    /// Projects whose settings declared this field; empty means every project.
+    #[serde(default)]
+    pub projects: Vec<String>,
 }
 
 /// Entry of the command-palette search index.
