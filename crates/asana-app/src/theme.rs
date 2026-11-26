@@ -31,10 +31,53 @@ mod palette {
     pub const MAROON: u32 = 0xee99a0;
     pub const RED: u32 = 0xed8796;
     pub const LAVENDER: u32 = 0xb7bdf8;
+    pub const MAUVE: u32 = 0xc6a0f6;
+    pub const PINK: u32 = 0xf5bde6;
 }
 
 fn colour(hex: u32) -> Hsla {
     rgb(hex).into()
+}
+
+/// Asana's annotation colour names, mapped onto the palette.
+///
+/// Custom-field enum options and status pills carry a colour name; this is the
+/// one place that turns those names into pixels.
+pub fn annotation(name: &str) -> Hsla {
+    match name {
+        "yellow" | "cream" => colour(palette::YELLOW),
+        "orange" | "peach" => colour(palette::PEACH),
+        "red" | "crimson" => colour(palette::RED),
+        "pink" | "salmon" => colour(palette::PINK),
+        "magenta" | "purple" | "violet" => colour(palette::LAVENDER),
+        "blue" => colour(palette::BLUE),
+        "sky" | "turquoise" | "aqua" | "cyan" => colour(palette::SKY),
+        "green" | "lime" => colour(palette::GREEN),
+        "teal" => colour(palette::TEAL),
+        _ => colour(palette::OVERLAY1),
+    }
+}
+
+/// A stable avatar colour for a person, and the foreground to match.
+///
+/// Hashing the name keeps the colour the same across runs and sessions, which is
+/// what makes an avatar recognisable at a glance.
+pub fn avatar(name: &str) -> (Hsla, Hsla) {
+    const COLOURS: [u32; 8] = [
+        palette::BLUE,
+        palette::MAUVE,
+        palette::GREEN,
+        palette::PEACH,
+        palette::SKY,
+        palette::PINK,
+        palette::TEAL,
+        palette::YELLOW,
+    ];
+    let hash = name.bytes().fold(0u32, |acc, byte| {
+        acc.wrapping_mul(31).wrapping_add(byte as u32)
+    });
+    let background = colour(COLOURS[(hash as usize) % COLOURS.len()]);
+    (background, colour(palette::CRUST))
 }
 
 /// Switches to Catppuccin Macchiato.

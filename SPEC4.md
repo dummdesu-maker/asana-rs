@@ -227,8 +227,8 @@ pub async fn get_events(&self, resource_gid: &str, sync_token: Option<&str>) -> 
 - Presets are exact strings; do not add fields without a column to store them:
 
 ~~~text
-TASK_LIST_FIELDS   = "gid,name,completed,due_on,due_at,assignee.gid,assignee.name,memberships.project.gid,memberships.section.gid,memberships.section.name,num_subtasks,modified_at"
-TASK_DETAIL_FIELDS = "gid,name,completed,notes,html_notes,due_on,due_at,assignee.gid,assignee.name,projects.gid,projects.name,memberships.project.gid,memberships.section.gid,memberships.section.name,parent.gid,parent.name,num_subtasks,modified_at"
+TASK_LIST_FIELDS   = "gid,name,completed,due_on,due_at,assignee.gid,assignee.name,memberships.project.gid,memberships.section.gid,memberships.section.name,num_subtasks,modified_at,custom_fields.gid,custom_fields.name,custom_fields.type,custom_fields.display_value,custom_fields.enum_value.gid,custom_fields.enum_value.name,custom_fields.enum_value.color,custom_fields.multi_enum_values.gid,custom_fields.multi_enum_values.name,custom_fields.multi_enum_values.color"
+TASK_DETAIL_FIELDS = "gid,name,completed,notes,html_notes,due_on,due_at,assignee.gid,assignee.name,projects.gid,projects.name,memberships.project.gid,memberships.section.gid,memberships.section.name,parent.gid,parent.name,num_subtasks,modified_at,custom_fields.gid,custom_fields.name,custom_fields.type,custom_fields.display_value,custom_fields.enum_value.gid,custom_fields.enum_value.name,custom_fields.enum_value.color,custom_fields.multi_enum_values.gid,custom_fields.multi_enum_values.name,custom_fields.multi_enum_values.color"
 ~~~
 
 - **Tags are out of scope in v1** and deliberately absent from the presets.
@@ -259,14 +259,14 @@ pub async fn move_task_to_section(
 
 ## 4. `crates/asana-core`
 
-### 4.1 SQLite schema (v3)
+### 4.1 SQLite schema (v4)
 
 - One connection owned by the core thread.
 - Pragmas: `journal_mode=WAL`, `synchronous=NORMAL`, `busy_timeout=5000`,
   `foreign_keys=ON`.
 - Schema version through `PRAGMA user_version`; v1 creates the tables below, v2
-  adds the partial index on pending rows, and v3 adds the Inbox mirror of the
-  Notifications API.
+  adds the partial index on pending rows, v3 adds the Inbox mirror of the
+  Notifications API, and v4 adds the custom-field column the list renders.
 
 ~~~sql
 app_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)
@@ -284,7 +284,8 @@ sections (gid TEXT PRIMARY KEY, container_gid TEXT NOT NULL, name TEXT NOT NULL,
 tasks (gid TEXT PRIMARY KEY, parent_gid TEXT, name TEXT NOT NULL, completed INTEGER NOT NULL,
        due_on TEXT, due_at TEXT, assignee_gid TEXT, assignee_name TEXT, notes TEXT,
        html_notes TEXT, notes_md TEXT, num_subtasks INTEGER NOT NULL DEFAULT 0,
-       modified_at TEXT, sync_pending INTEGER NOT NULL DEFAULT 0, raw_json TEXT)
+       modified_at TEXT, sync_pending INTEGER NOT NULL DEFAULT 0, raw_json TEXT,
+       fields TEXT)
 task_memberships (task_gid TEXT NOT NULL, container_gid TEXT NOT NULL, section_gid TEXT,
                   position INTEGER NOT NULL DEFAULT 0,
                   PRIMARY KEY (task_gid, container_gid))
@@ -437,7 +438,9 @@ token the widgets read is replaced from the palette (base, mantle, crust, text,
 subtext, surface, blue/teal/green/yellow/peach/red). Sidebar and status bar use
 mantle and crust, the drawer and popovers use mantle, selected rows use surface1
 with a blue accent border, and the list hairlines use surface1 so they read as
-separators against the base background.
+separators against the base background. Annotation colours (Asana's yellow,
+orange, red, pink, purple, blue, sky, green and teal) map onto the same palette in
+`theme::annotation`, and avatars take a stable colour from a hash of the name.
 
 **Sidebar.** Workspace avatar and name; Inbox with an unread badge; the project
 list with an active highlight and a sync dot. A workspace switcher is
@@ -449,8 +452,11 @@ Search, and one view toggle: its icon and tooltip name the mode it switches to
 "+ Add Task" and no `N` quick-add (**[DEFERRED]**).
 
 **List view.** `v_virtual_list` with 46 px rows: a 16 px horizontal inset, a
-checkbox, a title capped at 460 px and truncated, a calendar chip that turns red
-when overdue, a subtask-count chip and the assignee's initial. Each row and each
+checkbox, a title capped at 460 px and truncated, up to two custom-field chips
+(Priority, Status) tinted with the enum option's Asana colour, a calendar chip
+that turns red when overdue, a subtask-count chip and the assignee cluster: a
+coloured initial plus the name, capped and truncated so it cannot crowd the
+title. Each row and each
 section header carries a one-pixel hairline, so a long list reads as rows instead
 of a block of text. Section headers are 40 px with a chevron and a count; they are
 not collapsible (**[DEFERRED]**). The whole row opens the drawer.
@@ -458,8 +464,10 @@ not collapsible (**[DEFERRED]**). The whole row opens the drawer.
 **Board view.** One column per section plus a "No section" column, each with a
 name and count header and card shells. Column width is derived from the window and
 section count and clamped to 220-360 px, so wide windows distribute the columns
-and narrow ones scroll. Drag-and-drop is **[DEFERRED]**; the section picker in the
-drawer is the acceptance path.
+and narrow ones scroll. Cards carry the same custom-field chips, the due chip, the
+subtask count and the assignee avatar, so the board says as much as the list.
+Drag-and-drop is **[DEFERRED]**; the section picker in the drawer is the
+acceptance path.
 
 **Drawer.** Fixed width clamped to 300-440 px from the viewport (**[DEFERRED]**:
 user-resizable). Property rows for due date, assignee and section with a leading
@@ -532,8 +540,8 @@ and view mode.
 ## 6. Acceptance gates
 
 These are the checks that must pass before a milestone is called done. They
-describe the current, runnable suite (78 tests: 23 transport, 17
-cache/optimistic/sync, 14 engine, 20 shell, 4 ranking), not an aspiration.
+describe the current, runnable suite (81 tests: 24 transport, 18
+cache/optimistic/sync, 14 engine, 21 shell, 4 ranking), not an aspiration.
 
 **Milestone 1 - transport.**
 
@@ -564,8 +572,8 @@ cache/optimistic/sync, 14 engine, 20 shell, 4 ranking), not an aspiration.
   stale container payload drop, drawer open and close rules, both Inbox sides
   (server rows and the System log), marking one and all read, palette open and
   Enter, an unlisted task never becoming a row, a posted comment rendering once,
-  switching tasks without unmounting the drawer, the single view toggle, and the
-  Catppuccin Macchiato tokens.
+  switching tasks without unmounting the drawer, the single view toggle, the
+  Catppuccin Macchiato tokens, and custom-field chips in both views.
 - The application builds with `cargo build -p asana-app`.
 - The benchmark procedure in 1.1 reports within the budgets on the reference
   machine.

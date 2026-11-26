@@ -10,9 +10,9 @@ use std::time::Instant;
 use chrono::{DateTime, Local, NaiveDate, Timelike};
 
 use asana_core::{
-    CoreCommand, CoreEvent, CoreHandle, DueUpdate, InboxItem, ProjectSummary, SearchTaskEntry,
-    SectionSummary, StoryItem, TaskDetail, TaskListItem, ToastLevel, UserSummary, ViewMode,
-    WorkspaceSummary,
+    CoreCommand, CoreEvent, CoreHandle, DueUpdate, FieldValue, InboxItem, ProjectSummary,
+    SearchTaskEntry, SectionSummary, StoryItem, TaskDetail, TaskListItem, ToastLevel, UserSummary,
+    ViewMode, WorkspaceSummary,
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
@@ -1431,7 +1431,6 @@ impl AppShell {
         let popover = cx.theme().popover;
         let muted_bg = cx.theme().muted;
         let danger = cx.theme().danger;
-        let fg_dim = cx.theme().secondary_foreground;
 
         let header = h_flex()
             .items_center()
@@ -1600,7 +1599,7 @@ impl AppShell {
                     .gap_2()
                     .items_start()
                     .py_1()
-                    .child(avatar(&author, 22., muted_bg, fg_dim))
+                    .child(avatar(&author, 22.))
                     .child(
                         v_flex()
                             .flex_1()
@@ -2095,6 +2094,13 @@ impl AppShell {
         let accent = cx.theme().accent;
         let chip_bg = cx.theme().secondary;
         let border = cx.theme().border;
+        // Priority, Status and friends, capped so the row cannot overflow.
+        let field_chips: Vec<AnyElement> = task
+            .fields
+            .iter()
+            .take(2)
+            .map(|field| field_chip(field, &task.gid))
+            .collect();
         let selected = self.selected_task.as_deref() == Some(task.gid.as_str());
         let due = due_text(task);
         let overdue = task.overdue;
@@ -2146,16 +2152,32 @@ impl AppShell {
         // Cap the title so the row does not read as edge-to-edge justified, but
         // stay shrinkable so narrow panes still truncate instead of overflowing.
         .child(div().flex_1().max_w(px(460.)).min_w(px(0.)).child(title))
+        .children(field_chips)
         .children(due.map(|due| due_chip(due, overdue, muted, danger, chip_bg)))
         .children(
             (task.num_subtasks > 0)
                 .then(|| count_chip(task.num_subtasks, IconName::ListChecks, muted, chip_bg)),
         )
-        .children(
-            task.assignee_name
-                .clone()
-                .map(|name| avatar(&name, 20., chip_bg, muted)),
-        )
+        // The name, not just the initial: the list is where you scan for who
+        // owns what, and the screenshot column exists for the same reason.
+        .children(task.assignee_name.clone().map(|name| {
+            h_flex()
+                .flex_shrink_0()
+                .gap_2()
+                .items_center()
+                .child(avatar(&name, 20.))
+                .child(
+                    Label::new(name.clone())
+                        .id(ElementId::Name(
+                            format!("assignee-{}-{}", task.gid, name).into(),
+                        ))
+                        .text_xs()
+                        .text_color(muted)
+                        .max_w(px(96.))
+                        .truncate(),
+                )
+                .into_any_element()
+        }))
         .into_any_element()
     }
 
@@ -2301,6 +2323,12 @@ impl AppShell {
         let overdue = task.overdue;
         let assignee = task.assignee_name.clone();
         let subtasks = task.num_subtasks;
+        let field_chips: Vec<AnyElement> = task
+            .fields
+            .iter()
+            .take(2)
+            .map(|field| field_chip(field, &task.gid))
+            .collect();
 
         let title = Label::new(task.name.clone()).text_sm().truncate();
         let title = if completed {
@@ -2337,6 +2365,7 @@ impl AppShell {
                     h_flex()
                         .gap_2()
                         .items_center()
+                        .children(field_chips)
                         .children(due.map(|due| due_chip(due, overdue, muted, danger, chip_bg)))
                         .children(
                             (subtasks > 0).then(|| {
@@ -2344,7 +2373,7 @@ impl AppShell {
                             }),
                         )
                         .child(div().flex_1())
-                        .children(assignee.map(|name| avatar(&name, 18., chip_bg, muted))),
+                        .children(assignee.map(|name| avatar(&name, 18.))),
                 ),
             );
 
@@ -2473,7 +2502,6 @@ impl AppShell {
         let danger = cx.theme().danger;
         let warning = cx.theme().warning;
         let success = cx.theme().success;
-        let avatar_bg = cx.theme().secondary;
 
         let activity_total = self.inbox_items.len();
         let unread = self.inbox_items.iter().filter(|item| !item.is_read).count();
@@ -2603,7 +2631,7 @@ impl AppShell {
                         last_date = Some(date);
                     }
                 }
-                rows.push(self.render_inbox_row(&item, muted, primary, avatar_bg, cx));
+                rows.push(self.render_inbox_row(&item, muted, primary, cx));
             }
             if rows.is_empty() {
                 let text = match self.inbox_filter {
@@ -2619,9 +2647,7 @@ impl AppShell {
                     rows.push(day_heading(date, today));
                     last_date = Some(date);
                 }
-                rows.push(render_system_row(
-                    &entry, muted, danger, warning, success, avatar_bg,
-                ));
+                rows.push(render_system_row(&entry, muted, danger, warning, success));
             }
             if rows.is_empty() {
                 rows.push(empty_state(
@@ -2658,7 +2684,6 @@ impl AppShell {
         item: &InboxItem,
         muted: Hsla,
         primary: Hsla,
-        avatar_bg: Hsla,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let gid = item.gid.clone();
@@ -2720,7 +2745,7 @@ impl AppShell {
                         h_flex()
                             .gap_2()
                             .items_center()
-                            .child(avatar(&actor, 20., avatar_bg, muted))
+                            .child(avatar(&actor, 20.))
                             .child(
                                 Label::new(actor.clone())
                                     .text_xs()
@@ -3040,7 +3065,6 @@ fn render_system_row(
     danger: Hsla,
     warning: Hsla,
     success: Hsla,
-    avatar_bg: Hsla,
 ) -> AnyElement {
     let color = match entry.level {
         ToastLevel::Info => muted,
@@ -3082,7 +3106,7 @@ fn render_system_row(
                     h_flex()
                         .gap_2()
                         .items_center()
-                        .child(avatar("asana-rs", 20., avatar_bg, muted))
+                        .child(avatar("asana-rs", 20.))
                         .child(
                             Label::new("asana-rs")
                                 .text_xs()
@@ -3207,7 +3231,9 @@ fn initials(name: &str) -> String {
         .unwrap_or_else(|| "?".to_string())
 }
 
-fn avatar(name: &str, size: f32, background: Hsla, foreground: Hsla) -> AnyElement {
+/// A coloured initial, keyed on the name so a person keeps the same colour.
+fn avatar(name: &str, size: f32) -> AnyElement {
+    let (background, foreground) = crate::theme::avatar(name);
     div()
         .w(px(size))
         .h(px(size))
@@ -3221,7 +3247,30 @@ fn avatar(name: &str, size: f32, background: Hsla, foreground: Hsla) -> AnyEleme
             Label::new(initials(name))
                 .id(ElementId::Name(format!("avatar-{}", initials(name)).into()))
                 .text_xs()
+                .font_weight(FontWeight::MEDIUM)
                 .text_color(foreground),
+        )
+        .into_any_element()
+}
+
+/// One custom-field value as a coloured chip, the way Asana colours its pills.
+fn field_chip(field: &FieldValue, task_gid: &str) -> AnyElement {
+    let colour = crate::theme::annotation(field.color.as_deref().unwrap_or_default());
+    h_flex()
+        .flex_shrink_0()
+        .px_2()
+        .py_1()
+        .rounded_md()
+        .bg(colour.opacity(0.16))
+        .items_center()
+        .child(
+            Label::new(field.value.clone())
+                .id(ElementId::Name(
+                    format!("field-{}-{}-{}", task_gid, field.name, field.value).into(),
+                ))
+                .text_xs()
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(colour),
         )
         .into_any_element()
 }

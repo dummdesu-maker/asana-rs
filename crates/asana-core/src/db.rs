@@ -10,13 +10,13 @@ use chrono::Utc;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::protocol::{
-    InboxItem, ProjectRef, ProjectSummary, SearchTaskEntry, SectionSummary, StoryItem, TaskDetail,
-    TaskListItem, UserSummary, WorkspaceSummary,
+    FieldValue, InboxItem, ProjectRef, ProjectSummary, SearchTaskEntry, SectionSummary, StoryItem,
+    TaskDetail, TaskListItem, UserSummary, WorkspaceSummary,
 };
 use crate::timeutil::is_overdue_at;
 
 /// Current schema version written into `PRAGMA user_version`.
-pub const SCHEMA_VERSION: i64 = 3;
+pub const SCHEMA_VERSION: i64 = 4;
 
 /// The plain-text and HTML notes stored for a task.
 pub type StoredNotes = (Option<String>, Option<String>);
@@ -194,6 +194,17 @@ impl Db {
                  CREATE INDEX IF NOT EXISTS idx_notifications_workspace_created
                      ON notifications(workspace_gid, created_at DESC);
                  PRAGMA user_version = 3;
+                 COMMIT;",
+            )?;
+        }
+        if version < 4 {
+            // The displayable custom fields of a task (Priority, Status, ...),
+            // stored as a small JSON array so the list renders chips without
+            // re-parsing the whole task payload.
+            self.conn.execute_batch(
+                "BEGIN;
+                 ALTER TABLE tasks ADD COLUMN fields TEXT;
+                 PRAGMA user_version = 4;
                  COMMIT;",
             )?;
         }
@@ -408,11 +419,12 @@ impl Db {
         let notes_md =
             crate::markdown::notes_to_markdown(task.notes.as_deref(), task.html_notes.as_deref());
         let raw_json = serde_json::to_string(task)?;
+        let fields = fields_json(task)?;
         conn.execute(
             "INSERT INTO tasks (gid, parent_gid, name, completed, due_on, due_at, assignee_gid,
                                 assignee_name, notes, html_notes, notes_md, num_subtasks,
-                                modified_at, sync_pending, raw_json)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, 0, ?14)
+                                modified_at, sync_pending, raw_json, fields)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, 0, ?14, ?15)
              ON CONFLICT(gid) DO UPDATE SET
                  parent_gid = excluded.parent_gid,
                  name = excluded.name,
@@ -427,7 +439,8 @@ impl Db {
                  num_subtasks = excluded.num_subtasks,
                  modified_at = excluded.modified_at,
                  sync_pending = 0,
-                 raw_json = excluded.raw_json",
+                 raw_json = excluded.raw_json,
+                 fields = excluded.fields",
             params![
                 task.gid,
                 task.parent.as_ref().map(|parent| parent.gid.clone()),
@@ -442,7 +455,8 @@ impl Db {
                 notes_md,
                 task.num_subtasks as i64,
                 task.modified_at,
-                raw_json
+                raw_json,
+                fields
             ],
         )?;
         Ok(())
@@ -569,7 +583,8 @@ impl Db {
     pub fn task_list(&self, container_gid: &str) -> Result<Vec<TaskListItem>, DbError> {
         let mut statement = self.conn.prepare(
             "SELECT t.gid, t.name, t.completed, t.due_on, t.due_at, t.assignee_name,
-                    t.num_subtasks, m.section_gid, m.position, t.modified_at, t.sync_pending
+                    t.num_subtasks, m.section_gid, m.position, t.modified_at, t.sync_pending,
+                    t.fields
              FROM task_memberships m
              JOIN tasks t ON t.gid = m.task_gid
              WHERE m.container_gid = ?1
@@ -603,6 +618,7 @@ impl Db {
                     position: row.get(8)?,
                     modified_at: row.get(9)?,
                     sync_pending: row.get::<_, i64>(10)? != 0,
+                    fields: fields_column(row, 11)?,
                 })
             })?
             .collect::<Result<Vec<_>, _>>()?;
@@ -613,7 +629,7 @@ impl Db {
     pub fn subtasks(&self, parent_gid: &str) -> Result<Vec<TaskListItem>, DbError> {
         let mut statement = self.conn.prepare(
             "SELECT gid, name, completed, due_on, due_at, assignee_name, num_subtasks, NULL,
-                    0, modified_at, sync_pending
+                    0, modified_at, sync_pending, fields
              FROM tasks WHERE parent_gid = ?1 ORDER BY name COLLATE NOCASE",
         )?;
         let now = Utc::now();
@@ -642,6 +658,7 @@ impl Db {
                     position: 0,
                     modified_at: row.get(9)?,
                     sync_pending: row.get::<_, i64>(10)? != 0,
+                    fields: fields_column(row, 11)?,
                 })
             })?
             .collect::<Result<Vec<_>, _>>()?;
@@ -821,7 +838,7 @@ impl Db {
         let mut statement = self.conn.prepare(
             "SELECT t.gid, t.name, t.completed, t.due_on, t.due_at, t.assignee_name,
                     t.num_subtasks, m.section_gid, COALESCE(m.position, 0), t.modified_at,
-                    t.sync_pending
+                    t.sync_pending, t.fields
              FROM tasks t
              LEFT JOIN task_memberships m
                  ON m.task_gid = t.gid AND m.container_gid = ?2
@@ -853,6 +870,7 @@ impl Db {
                     position: row.get(8)?,
                     modified_at: row.get(9)?,
                     sync_pending: row.get::<_, i64>(10)? != 0,
+                    fields: fields_column(row, 11)?,
                 })
             })
             .optional()?;
@@ -1093,11 +1111,12 @@ impl Db {
         let task: Task = serde_json::from_str(raw_json)?;
         let notes_md =
             crate::markdown::notes_to_markdown(task.notes.as_deref(), task.html_notes.as_deref());
+        let fields = fields_json(&task)?;
         self.conn.execute(
             "UPDATE tasks SET parent_gid = ?2, name = ?3, completed = ?4, due_on = ?5,
                     due_at = ?6, assignee_gid = ?7, assignee_name = ?8, notes = ?9,
                     html_notes = ?10, notes_md = ?11, num_subtasks = ?12, modified_at = ?13,
-                    sync_pending = 0
+                    sync_pending = 0, fields = ?14
              WHERE gid = ?1",
             params![
                 task_gid,
@@ -1112,7 +1131,8 @@ impl Db {
                 task.html_notes,
                 notes_md,
                 task.num_subtasks as i64,
-                task.modified_at
+                task.modified_at,
+                fields
             ],
         )?;
         Ok(())
@@ -1330,6 +1350,51 @@ impl Db {
             .execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?;
         Ok(())
     }
+}
+
+/// The custom-field values a row can show, in Asana's order.
+///
+/// Custom fields without a displayable value (empty text, unset number) are
+/// skipped: a chip with no text is noise.
+fn field_values(task: &Task) -> Vec<FieldValue> {
+    task.custom_fields
+        .iter()
+        .filter_map(|field| {
+            let name = field.name.clone()?;
+            let option = field
+                .enum_value
+                .as_ref()
+                .or_else(|| field.multi_enum_values.first());
+            let value = option
+                .and_then(|option| option.name.clone())
+                .or_else(|| field.display_value.clone())?;
+            let value = value.trim().to_string();
+            if value.is_empty() {
+                return None;
+            }
+            Some(FieldValue {
+                name,
+                value,
+                color: option.and_then(|option| option.color.clone()),
+            })
+        })
+        .collect()
+}
+
+/// The JSON form stored in the tasks table, or NULL when the task has none.
+fn fields_json(task: &Task) -> Result<Option<String>, DbError> {
+    let fields = field_values(task);
+    if fields.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(serde_json::to_string(&fields)?))
+}
+
+fn fields_column(row: &rusqlite::Row<'_>, index: usize) -> rusqlite::Result<Vec<FieldValue>> {
+    let raw: Option<String> = row.get(index)?;
+    Ok(raw
+        .and_then(|json| serde_json::from_str::<Vec<FieldValue>>(&json).ok())
+        .unwrap_or_default())
 }
 
 /// The projects a task belongs to and the section it sits in, taken from the

@@ -40,7 +40,7 @@ fn migration_is_idempotent_and_versioned() {
         .connection()
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .expect("version");
-    assert_eq!(version, 3);
+    assert_eq!(version, 4);
 
     let index: i64 = db
         .connection()
@@ -63,6 +63,20 @@ fn migration_is_idempotent_and_versioned() {
         )
         .expect("inbox table lookup");
     assert_eq!(inbox, 1, "migration 3 adds the inbox table");
+
+    let mut columns = db
+        .connection()
+        .prepare("PRAGMA table_info(tasks)")
+        .expect("columns");
+    let names: Vec<String> = columns
+        .query_map([], |row| row.get::<_, String>(1))
+        .expect("column rows")
+        .collect::<Result<Vec<_>, _>>()
+        .expect("column names");
+    assert!(
+        names.iter().any(|name| name == "fields"),
+        "migration 4 adds the custom-field column: {names:?}"
+    );
 }
 
 #[test]
@@ -524,4 +538,42 @@ fn inbox_round_trips_and_tracks_read_state() {
     // A refresh replaces the workspace slice, so stale rows cannot linger.
     db.replace_notifications("w1", &[]).expect("clear");
     assert!(db.notifications("w1").expect("inbox").is_empty());
+}
+
+/// Custom fields reach a row as chips: name, value and Asana's colour name, with
+/// empty values dropped.
+#[test]
+fn task_rows_keep_custom_field_chips() {
+    let mut db = Db::open_in_memory().expect("db");
+    db.upsert_task(&task(json!({
+        "gid": "t1",
+        "name": "Task 1",
+        "memberships": [{ "project": { "gid": "p1" } }],
+        "custom_fields": [
+            { "gid": "cf1", "name": "Priority", "type": "enum", "display_value": "High",
+              "enum_value": { "gid": "e1", "name": "High", "color": "magenta" } },
+            { "gid": "cf2", "name": "Status", "type": "enum",
+              "enum_value": { "gid": "e2", "name": "On track", "color": "green" } },
+            { "gid": "cf3", "name": "Notes field", "type": "text", "display_value": "" }
+        ]
+    })))
+    .expect("upsert");
+
+    let item = db.task_item("t1", Some("p1")).expect("task").expect("row");
+    assert_eq!(
+        item.fields.len(),
+        2,
+        "an empty value is not a chip: {:?}",
+        item.fields
+    );
+    assert_eq!(item.fields[0].name, "Priority");
+    assert_eq!(item.fields[0].value, "High");
+    assert_eq!(item.fields[0].color.as_deref(), Some("magenta"));
+    assert_eq!(item.fields[1].name, "Status");
+    assert_eq!(item.fields[1].value, "On track");
+    assert_eq!(item.fields[1].color.as_deref(), Some("green"));
+
+    // The list query resolves the same chips, because both read one column.
+    let listed = db.task_list("p1").expect("list");
+    assert_eq!(listed[0].fields.len(), 2);
 }

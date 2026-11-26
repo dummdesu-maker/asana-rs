@@ -641,3 +641,24 @@ async fn marking_notifications_unread_uses_mark_unread() {
         .expect("mark unread");
     assert!(result.failed_gids.is_empty());
 }
+
+/// The presets ask for the custom-field values the rows render, including the
+/// enum colour the chips are tinted with.
+#[test]
+fn the_task_presets_request_custom_field_values() {
+    for preset in [asana_api::TASK_LIST_FIELDS, asana_api::TASK_DETAIL_FIELDS] {
+        for field in [
+            "custom_fields.name",
+            "custom_fields.display_value",
+            "custom_fields.enum_value.name",
+            "custom_fields.enum_value.color",
+            "custom_fields.multi_enum_values.name",
+            "custom_fields.multi_enum_values.color",
+        ] {
+            assert!(
+                preset.contains(field),
+                "preset is missing {field}: {preset}"
+            );
+        }
+    }
+}

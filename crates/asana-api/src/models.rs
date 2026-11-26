@@ -70,6 +70,37 @@ pub struct Membership {
     pub section: Option<Section>,
 }
 
+/// One value of an enum (or multi-enum) custom field.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct EnumOption {
+    pub gid: String,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub color: Option<String>,
+}
+
+/// A custom field value as it appears on a task.
+///
+/// The gid is the custom field's own gid, so the metadata is reachable from it.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct CustomField {
+    pub gid: String,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub display_value: Option<String>,
+    /// The type: text, enum, multi_enum, number, date, people, reference.
+    #[serde(default, rename = "type")]
+    pub field_type: Option<String>,
+    #[serde(default)]
+    pub resource_subtype: Option<String>,
+    #[serde(default)]
+    pub enum_value: Option<EnumOption>,
+    #[serde(default)]
+    pub multi_enum_values: Vec<EnumOption>,
+}
+
 /// Asana task.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub struct Task {
@@ -98,6 +129,9 @@ pub struct Task {
     pub num_subtasks: u32,
     #[serde(default)]
     pub modified_at: Option<String>,
+    /// Priority, Status and any other custom field applied to the task.
+    #[serde(default)]
+    pub custom_fields: Vec<CustomField>,
 }
 
 /// The authenticated user's task list for a workspace ("My Tasks").

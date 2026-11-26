@@ -2,8 +2,8 @@
 
 use asana_app::AppShell;
 use asana_core::{
-    CoreEvent, CoreHandle, InboxItem, SearchTaskEntry, SectionSummary, StoryItem, TaskDetail,
-    TaskListItem, ToastLevel, UserSummary, ViewMode,
+    CoreEvent, CoreHandle, FieldValue, InboxItem, SearchTaskEntry, SectionSummary, StoryItem,
+    TaskDetail, TaskListItem, ToastLevel, UserSummary, ViewMode,
 };
 use gpui_kit::{
     AppContext as _, Bounds, Entity, Point, Size, TestAppContext, WindowBounds, WindowHandle,
@@ -99,6 +99,7 @@ fn task(gid: &str, name: &str) -> TaskListItem {
         position: 0,
         modified_at: None,
         sync_pending: false,
+        fields: Vec::new(),
     }
 }
 
@@ -1033,4 +1034,53 @@ fn the_theme_is_catppuccin_macchiato(cx: &mut TestAppContext) {
         assert_eq!(theme.primary, gpui_kit::rgb(0x8aadf4).into());
         assert_eq!(theme.colors.list_active, gpui_kit::rgb(0x494d64).into());
     });
+}
+
+/// Priority and Status chips render in both list rows and board cards.
+#[gpui_kit::test]
+fn custom_fields_render_in_both_views(cx: &mut TestAppContext) {
+    let (window, shell) = open_shell(cx, fake_core());
+    let mut first = listed("t1", "First task", "s1");
+    first.assignee_name = Some("Marco".into());
+    first.fields = vec![
+        FieldValue {
+            name: "Priority".into(),
+            value: "High".into(),
+            color: Some("magenta".into()),
+        },
+        FieldValue {
+            name: "Status".into(),
+            value: "On track".into(),
+            color: Some("green".into()),
+        },
+    ];
+    apply(
+        cx,
+        window,
+        &shell,
+        CoreEvent::ViewTasksLoaded {
+            view_id: 1,
+            container_gid: "p1".into(),
+            sections: vec![SectionSummary {
+                gid: "s1".into(),
+                name: "To do".into(),
+                position: 0,
+            }],
+            tasks: vec![first],
+            from_cache: false,
+        },
+    );
+
+    cx.update_window(window.into(), |_, window, cx| {
+        shell.update(cx, |_view, cx| cx.notify());
+        window.refresh();
+    })
+    .expect("render the list with chips");
+
+    shell.update(cx, |view, cx| view.toggle_view(cx));
+    cx.update_window(window.into(), |_, window, cx| {
+        shell.update(cx, |_view, cx| cx.notify());
+        window.refresh();
+    })
+    .expect("render the board with chips");
 }

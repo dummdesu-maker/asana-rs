@@ -81,6 +81,15 @@ pub struct ProjectRef {
     pub name: String,
 }
 
+/// One custom-field value rendered as a chip: "Priority: High" in magenta.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct FieldValue {
+    pub name: String,
+    pub value: String,
+    /// Asana's colour name for the value, for example yellow or green.
+    pub color: Option<String>,
+}
+
 /// One row of the center list or board.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TaskListItem {
@@ -97,6 +106,8 @@ pub struct TaskListItem {
     pub position: i64,
     pub modified_at: Option<String>,
     pub sync_pending: bool,
+    /// Custom fields with a displayable value, in the order Asana returns them.
+    pub fields: Vec<FieldValue>,
 }
 
 /// Everything the detail drawer renders.

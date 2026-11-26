@@ -26,12 +26,12 @@ polish/docs.
 |---|---|---|
 | Format | `cargo fmt --check` | clean |
 | Lints | `cargo clippy --workspace --all-targets -- -D warnings` | clean |
-| Tests | `cargo test --workspace` | 78 passed, 0 failed |
+| Tests | `cargo test --workspace` | 81 passed, 0 failed |
 | Build | `cargo build -p asana-app` | clean |
 | CLI | `asana-rs --print-db-path` | resolves the cache path |
 | Docs | no citation of a deleted spec, no broken code span | clean |
 
-Suite split: 23 transport, 17 cache/optimistic/sync, 14 engine, 20 shell, 4
+Suite split: 24 transport, 18 cache/optimistic/sync, 14 engine, 21 shell, 4
 ranking.
 
 ---
@@ -186,6 +186,16 @@ copy-paste section banners are gone.
 The container kind is stored with its gid; a My Tasks section move is refused
 before mutating; event drops warn and the channel is roomier; the suite gains
 echo, expired-token, Retry-After, palette-Enter and view-mode coverage.
+
+### Seventh pass — custom fields and colour
+
+The list was missing the fields Asana puts on every row. The API now models
+`CustomField` values, both task presets request the enum name and colour, schema
+v4 stores a small JSON column of displayable values (empty ones dropped), and the
+row and card render up to two tinted chips. Avatars take a stable colour from a
+hash of the name, and Asana's annotation colour names map onto the palette in
+`theme::annotation`. Tests: the preset strings, the cache round trip and empty
+value handling, and a render pass of both views.
 
 ### Sixth pass — theme, separators, cursors
 
