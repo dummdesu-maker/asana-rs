@@ -69,7 +69,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ~~~
 
-74 tests (23 transport, 17 cache/optimistic/sync, 14 engine, 16 shell, 4 ranking),
+75 tests (23 transport, 17 cache/optimistic/sync, 14 engine, 17 shell, 4 ranking),
 all without a keychain or network.
 
 ## Benchmark

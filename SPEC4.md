@@ -456,7 +456,9 @@ user-resizable). Property rows for due date, assignee and section with a leading
 icon; the due label comes from the same helper as the list, so a task with a due
 *time* shows its date instead of "No due date". Markdown description with a
 Textarea editor; subtasks with per-row completion and inline creation; a comment
-feed and composer. Both composers empty themselves on submit, so a second press
+feed and composer. Selecting a task mounts the pane immediately and shows a
+skeleton in place of the details until the payload arrives, so switching from one
+task to another swaps content instead of closing and reopening the drawer. Both composers empty themselves on submit, so a second press
 cannot post the same text again. It closes on Esc, the
 close button, and a mouse-down anywhere outside it; clicks inside the drawer,
 including its Select popups, leave it open.
@@ -513,8 +515,8 @@ and view mode.
 ## 6. Acceptance gates
 
 These are the checks that must pass before a milestone is called done. They
-describe the current, runnable suite (74 tests: 23 transport, 17
-cache/optimistic/sync, 14 engine, 16 shell, 4 ranking), not an aspiration.
+describe the current, runnable suite (75 tests: 23 transport, 17
+cache/optimistic/sync, 14 engine, 17 shell, 4 ranking), not an aspiration.
 
 **Milestone 1 - transport.**
 
@@ -544,8 +546,8 @@ cache/optimistic/sync, 14 engine, 16 shell, 4 ranking), not an aspiration.
 - `#[gpui_kit::test]` state tests: auth transitions, stale `view_id` drop,
   stale container payload drop, drawer open and close rules, both Inbox sides
   (server rows and the System log), marking one and all read, palette open and
-  Enter, an unlisted task never becoming a row, and a posted comment rendering
-  once.
+  Enter, an unlisted task never becoming a row, a posted comment rendering once,
+  and switching tasks without unmounting the drawer.
 - The application builds with `cargo build -p asana-app`.
 - The benchmark procedure in 1.1 reports within the budgets on the reference
   machine.

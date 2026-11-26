@@ -26,12 +26,12 @@ polish/docs.
 |---|---|---|
 | Format | `cargo fmt --check` | clean |
 | Lints | `cargo clippy --workspace --all-targets -- -D warnings` | clean |
-| Tests | `cargo test --workspace` | 74 passed, 0 failed |
+| Tests | `cargo test --workspace` | 75 passed, 0 failed |
 | Build | `cargo build -p asana-app` | clean |
 | CLI | `asana-rs --print-db-path` | resolves the cache path |
 | Docs | no citation of a deleted spec, no broken code span | clean |
 
-Suite split: 23 transport, 17 cache/optimistic/sync, 14 engine, 16 shell, 4
+Suite split: 23 transport, 17 cache/optimistic/sync, 14 engine, 17 shell, 4
 ranking.
 
 ---
@@ -186,6 +186,15 @@ copy-paste section banners are gone.
 The container kind is stored with its gid; a My Tasks section move is refused
 before mutating; event drops warn and the channel is roomier; the suite gains
 echo, expired-token, Retry-After, palette-Enter and view-mode coverage.
+
+### Fifth pass — drawer switching
+
+Selecting a task used to clear the payload, which unmounted the drawer and
+released its width until the next detail arrived: the pane closed and reopened on
+every switch. The drawer is now mounted from the moment a task is selected and
+renders a skeleton (header, title, property rows, description blocks) until the
+payload lands, so the width and chrome stay put. Test:
+`switching_tasks_keeps_the_drawer_open_with_a_skeleton`.
 
 ### Fourth pass — the Inbox
 

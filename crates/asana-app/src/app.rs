@@ -338,6 +338,13 @@ impl AppShell {
         self.selected_task.as_deref()
     }
 
+    /// Whether the drawer is mounted with a placeholder instead of a task
+    /// (UI tests only).
+    #[doc(hidden)]
+    pub fn drawer_loading(&self) -> bool {
+        self.selected_task.is_some() && self.detail.is_none()
+    }
+
     /// Number of app-local notices (the System side of the Inbox).
     pub fn notification_count(&self) -> usize {
         self.notifications.len()
@@ -1322,7 +1329,10 @@ impl AppShell {
         layout: &Layout,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let detail = self.detail.clone()?;
+        self.selected_task.as_ref()?;
+        let Some(detail) = self.detail.clone() else {
+            return Some(self.render_drawer_skeleton(layout, cx));
+        };
 
         if !self.pickers_preselected {
             if let Some(select) = self.assignee_select.clone() {
@@ -1731,6 +1741,69 @@ impl AppShell {
                 )
                 .into_any_element(),
         )
+    }
+
+    /// The drawer while a task's detail is in flight.
+    ///
+    /// Keeping the pane, its width and its close button on screen is what makes
+    /// switching tasks feel like a content change rather than a close and reopen.
+    fn render_drawer_skeleton(&mut self, layout: &Layout, cx: &mut Context<Self>) -> AnyElement {
+        let muted = cx.theme().muted_foreground;
+        let border = cx.theme().border;
+        let popover = cx.theme().popover;
+        let block = cx.theme().secondary;
+        let inner = (layout.drawer.as_f32() - 32.0).max(120.0);
+
+        v_flex()
+            .w(layout.drawer)
+            .flex_shrink_0()
+            .h_full()
+            .gap_3()
+            .p_4()
+            .bg(popover)
+            .border_l_1()
+            .border_color(border)
+            .overflow_y_scrollbar()
+            .child(
+                h_flex()
+                    .items_center()
+                    .gap_2()
+                    .pb_3()
+                    .border_b_1()
+                    .border_color(border)
+                    .child(
+                        Icon::new(IconName::SquareCheckBig)
+                            .w(px(15.))
+                            .h(px(15.))
+                            .text_color(muted),
+                    )
+                    .child(
+                        Label::new("Loading task...")
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(muted),
+                    )
+                    .child(div().flex_1())
+                    .child(
+                        Button::new("close-drawer")
+                            .icon(IconName::X)
+                            .compact()
+                            .tooltip("Close")
+                            .on_click(cx.listener(|this, _, _, cx| this.close_drawer(cx))),
+                    ),
+            )
+            .child(skeleton_bar(inner * 0.72, 22., block))
+            .child(skeleton_bar(inner * 0.38, 12., block))
+            .child(div().h(px(1.)).bg(border))
+            .child(skeleton_property_row(inner * 0.5, block, border))
+            .child(skeleton_property_row(inner * 0.36, block, border))
+            .child(skeleton_property_row(inner * 0.3, block, border))
+            .child(div().h(px(1.)).bg(border))
+            .child(skeleton_bar(inner * 0.26, 10., block))
+            .child(skeleton_bar(inner, 12., block))
+            .child(skeleton_bar(inner * 0.92, 12., block))
+            .child(skeleton_bar(inner * 0.58, 12., block))
+            .into_any_element()
     }
 
     fn render_auth_gate(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -2710,8 +2783,10 @@ impl Render for AppShell {
             return self.render_auth_gate(cx);
         }
 
-        // Only reserve drawer width when a drawer will actually paint.
-        let drawer_open = self.selected_task.is_some() && self.detail.is_some();
+        // Reserve the drawer as soon as a task is selected: while the next
+        // detail is in flight the pane keeps its width and shows a skeleton
+        // instead of unmounting and remounting, which made switching janky.
+        let drawer_open = self.selected_task.is_some();
         let layout = Layout::for_window(
             window.viewport_size(),
             drawer_open,
@@ -3124,6 +3199,40 @@ fn count_chip(count: i64, icon: IconName, muted: Hsla, background: Hsla) -> AnyE
         .items_center()
         .child(Icon::new(icon).w(px(12.)).h(px(12.)).text_color(muted))
         .child(Label::new(count.to_string()).text_xs().text_color(muted))
+        .into_any_element()
+}
+
+/// One grey block of the drawer skeleton.
+fn skeleton_bar(width: f32, height: f32, block: Hsla) -> AnyElement {
+    div()
+        .h(px(height))
+        .w(px(width))
+        .rounded_md()
+        .bg(block)
+        .into_any_element()
+}
+
+/// A property row placeholder: label column and control, matching the real rows
+/// so the pane does not jump when the detail arrives.
+fn skeleton_property_row(width: f32, block: Hsla, border: Hsla) -> AnyElement {
+    h_flex()
+        .gap_3()
+        .py_2()
+        .items_center()
+        .border_b_1()
+        .border_color(border)
+        .child(
+            div()
+                .w(px(104.))
+                .flex_shrink_0()
+                .child(skeleton_bar(64., 10., block)),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(0.))
+                .child(skeleton_bar(width, 14., block)),
+        )
         .into_any_element()
 }
 

@@ -53,6 +53,24 @@ fn apply(
     .expect("apply event");
 }
 
+fn detail(gid: &str, name: &str) -> TaskDetail {
+    TaskDetail {
+        gid: gid.to_string(),
+        name: name.to_string(),
+        completed: false,
+        notes_md: String::new(),
+        due_on: None,
+        due_at: None,
+        overdue: false,
+        parent_gid: None,
+        assignee: None,
+        projects: Vec::new(),
+        section_gid: None,
+        modified_at: None,
+        sync_pending: false,
+    }
+}
+
 fn inbox_item(gid: &str, is_read: bool, subject: &str) -> InboxItem {
     InboxItem {
         gid: gid.to_string(),
@@ -860,4 +878,59 @@ fn enter_in_the_composer_posts_on_the_next_render(cx: &mut TestAppContext) {
         }
     }
     assert_eq!(posted, 1, "Enter posts exactly one comment");
+}
+
+/// Switching tasks must not close and reopen the drawer: the pane stays mounted
+/// with a skeleton until the next detail arrives.
+#[gpui_kit::test]
+fn switching_tasks_keeps_the_drawer_open_with_a_skeleton(cx: &mut TestAppContext) {
+    let (window, shell) = open_shell(cx, fake_core());
+
+    shell.update(cx, |view, _| view.request_task("t1".into()));
+    apply(
+        cx,
+        window,
+        &shell,
+        CoreEvent::TaskDetailLoaded {
+            requested_gid: "t1".into(),
+            task: detail("t1", "Ship it"),
+            subtasks: Vec::new(),
+            stories: Vec::new(),
+        },
+    );
+    assert!(!shell.update(cx, |view, _| view.drawer_loading()));
+
+    // Selecting another task clears the payload but not the pane.
+    shell.update(cx, |view, _| view.request_task("t2".into()));
+    assert_eq!(
+        shell.update(cx, |view, _| view.selected_task().map(str::to_string)),
+        Some("t2".to_string())
+    );
+    assert!(
+        shell.update(cx, |view, _| view.drawer_loading()),
+        "the drawer must stay mounted while the detail is in flight"
+    );
+
+    // The placeholder must paint without panicking.
+    cx.update_window(window.into(), |_, window, cx| {
+        shell.update(cx, |_view, cx| cx.notify());
+        window.refresh();
+    })
+    .expect("render the skeleton");
+
+    apply(
+        cx,
+        window,
+        &shell,
+        CoreEvent::TaskDetailLoaded {
+            requested_gid: "t2".into(),
+            task: detail("t2", "Other task"),
+            subtasks: Vec::new(),
+            stories: Vec::new(),
+        },
+    );
+    assert!(
+        !shell.update(cx, |view, _| view.drawer_loading()),
+        "the detail replaces the skeleton in place"
+    );
 }
