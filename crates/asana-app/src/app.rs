@@ -2396,7 +2396,9 @@ impl AppShell {
                 definition.projects.is_empty()
                     || definition.projects.iter().any(|gid| gid == container)
             })
-            .unwrap_or(true)
+            // While viewing a project, a field with no known definition cannot be
+            // proven to belong here, so it stays hidden rather than flashing in.
+            .unwrap_or(false)
     }
 
     /// The chip for a custom field: clickable when the field has options, in which

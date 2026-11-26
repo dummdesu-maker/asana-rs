@@ -1718,11 +1718,32 @@ impl Engine {
                         if let Err(err) = self.db.replace_sections(gid, &sections) {
                             self.toast(ToastLevel::Error, format!("cache write failed: {err}"));
                         }
-                        client.project_tasks(gid).await.map(|tasks| {
-                            if let Err(err) = self.db.replace_container_tasks(gid, &tasks) {
-                                self.toast(ToastLevel::Error, format!("cache write failed: {err}"));
+                        match client.project_tasks(gid).await {
+                            Ok(tasks) => {
+                                let mut others: Vec<String> = Vec::new();
+                                for task in &tasks {
+                                    for membership in &task.memberships {
+                                        if let Some(project) = &membership.project
+                                            && &project.gid != gid
+                                            && !others.iter().any(|known| known == &project.gid)
+                                        {
+                                            others.push(project.gid.clone());
+                                        }
+                                    }
+                                }
+                                if let Err(err) = self.db.replace_container_tasks(gid, &tasks) {
+                                    self.toast(
+                                        ToastLevel::Error,
+                                        format!("cache write failed: {err}"),
+                                    );
+                                }
+                                for project_gid in others {
+                                    self.refresh_project_fields(&client, &project_gid).await;
+                                }
+                                Ok(())
                             }
-                        })
+                            Err(error) => Err(error),
+                        }
                     }
                     // No early return: `syncing` is reset once, below, or the
                     // sidebar would claim "Syncing..." forever.
