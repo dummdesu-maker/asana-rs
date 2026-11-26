@@ -1,5 +1,5 @@
 //! Cache, membership, ordering, overdue and crash-recovery behaviour
-//! (SPEC3 Milestone 2 gate).
+//! (SPEC4 section 6, Milestone 2).
 
 use asana_api::{Project, Section, Story, Task, User, Workspace};
 use asana_core::db::Db;

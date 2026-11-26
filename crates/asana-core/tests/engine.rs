@@ -1,5 +1,5 @@
 //! End-to-end engine behaviour against a mock Asana API
-//! (SPEC3 Milestone 2 gate).
+//! (SPEC4 section 6, Milestone 2).
 
 use std::sync::Arc;
 use std::time::Duration;

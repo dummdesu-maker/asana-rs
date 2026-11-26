@@ -8,7 +8,9 @@ Tokio and reqwest for the API. One binary, no webview, no Node runtime.
 Working: PAT sign-in (OS keychain), project navigation, cached list and board
 views, detail drawer (title, notes, assignee, section, due date), subtasks,
 comments, optimistic writes with rollback, 60 s delta sync with jitter, an
-in-app Inbox, and a searchable offline cache that survives restarts.
+in-app Inbox, and a searchable offline cache that survives restarts. Esc closes
+the palette or drawer, Cmd/Ctrl+K opens the palette, and Enter signs in, adds a
+subtask, posts a comment or opens the palette's best hit.
 
 Not implemented yet (deferred by [SPEC4](SPEC4.md#7-deferred-and-out-of-scope-v1)):
 workspace switcher, My Tasks view, container-level quick add (including the `N`
@@ -35,10 +37,10 @@ keychain with `ASANA_PAT`; release builds only read the OS keychain.
 | Flag or variable | Effect |
 |---|---|
 | `--print-db-path` | print the resolved cache path and exit |
-| `--db-path <file`> | use a specific cache database |
+| `--db-path <file>` | use a specific cache database |
 | `--bench-startup` | measure to the first painted cached row, print ms and RSS, exit 0 |
 | `ASANA_PAT` (debug only) | use this token instead of the keychain |
-| `ASANA_DEBUG_OPEN_TASK=<gid`> (debug only) | open that task's drawer on start, for UI work |
+| `ASANA_DEBUG_OPEN_TASK=<gid>` (debug only) | open that task's drawer on start, for UI work |
 | `RUST_LOG` | tracing filter, e.g. `asana_api=debug,asana_core=debug,info` |
 
 The default cache is `%APPDATA%\asana-rs\asana-rs\data\asana_cache.db`, falling
@@ -66,7 +68,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ~~~
 
-55 tests (16 transport, 15 cache/optimistic/sync, 9 engine, 11 shell, 4 ranking),
+65 tests (18 transport, 16 cache/optimistic/sync, 12 engine, 15 shell, 4 ranking),
 all without a keychain or network.
 
 ## Benchmark

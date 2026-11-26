@@ -36,7 +36,6 @@ CREATE INDEX IF NOT EXISTS idx_projects_workspace ON projects(workspace_gid, arc
 CREATE INDEX IF NOT EXISTS idx_sections_container_pos ON sections(container_gid, position);
 CREATE TABLE IF NOT EXISTS app_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS sync_tokens (resource_gid TEXT PRIMARY KEY, token TEXT NOT NULL, updated_at INTEGER NOT NULL);
-CREATE TABLE IF NOT EXISTS pending_mutations (id INTEGER PRIMARY KEY, task_gid TEXT NOT NULL, op_json TEXT NOT NULL, created_at INTEGER NOT NULL);
 PRAGMA user_version = 1;
 """
 

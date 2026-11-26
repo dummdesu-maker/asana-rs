@@ -1,6 +1,6 @@
 //! Ergonomic, typed client for the Asana REST API.
 //!
-//! Milestone 1 scope (SPEC3 section 3): authenticated transport, the
+//! Milestone 1 scope (SPEC4 section 3): authenticated transport, the
 //! `{"data": ...}` / `next_page` envelopes, `offset` pagination, `opt_fields`
 //! presets, rate limiting with method-aware retries, the /events sync-token
 //! contract and cross-project section moves.

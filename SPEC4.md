@@ -42,7 +42,7 @@ application controls.
 
 Benchmark procedure (**[REQ]**):
 
-- `--bench-startup --db-path <file`> opens the supplied database, loads the
+- `--bench-startup --db-path <file>` opens the supplied database, loads the
   cache, and exits with code 0 at the first frame that paints cached rows.
 - First paint must come from the cache. The network bootstrap may run
   concurrently but must never delay the first painted row.
@@ -184,7 +184,9 @@ pub async fn get_events(&self, resource_gid: &str, sync_token: Option<&str>) -> 
 - Global token bucket: 100 requests/minute with burst 10. This budget keeps a wide
   safety margin below Asana's documented ceiling.
 - On **429**, honour `Retry-After` and retry with per-attempt exponential
-  backoff, up to 3 attempts, then surface `ApiError::RateLimited`. Jitter is
+  backoff: three retries, so at most four requests, then
+  `ApiError::RateLimited`. The wait is pinned by `a_429_waits_out_retry_after`,
+  which asserts the elapsed time rather than just the retry count. Jitter is
   recommended but not required; the current client does not add it.
 - **Method-aware retry:** 429 is retryable for every method (the request was not
   processed). 5xx and transport timeouts are retryable **only** for idempotent
@@ -246,8 +248,8 @@ pub async fn move_task_to_section(
 
 ~~~sql
 app_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)
-    -- last_workspace_gid, active_container_gid, view_mode (list|board),
-    -- user_task_list:workspace_gid
+    -- last_workspace_gid, active_container_gid, active_container_kind
+    -- (project|user_task_list), view_mode (list|board), user_task_list:workspace_gid
 
 workspaces (gid TEXT PRIMARY KEY, name TEXT NOT NULL, is_organization INTEGER NOT NULL)
 users (gid TEXT PRIMARY KEY, name TEXT NOT NULL, email TEXT)
@@ -267,11 +269,6 @@ task_memberships (task_gid TEXT NOT NULL, container_gid TEXT NOT NULL, section_g
 stories (gid TEXT PRIMARY KEY, task_gid TEXT NOT NULL, created_by_name TEXT, text TEXT,
          html_text TEXT, text_md TEXT, resource_subtype TEXT, created_at TEXT)
 sync_tokens (resource_gid TEXT PRIMARY KEY, token TEXT NOT NULL, updated_at INTEGER NOT NULL)
-
--- Optional and currently unused: reserved for an audit/replay trail of optimistic
--- mutations. Crash recovery uses tasks.raw_json.
-pending_mutations (id INTEGER PRIMARY KEY, task_gid TEXT NOT NULL,
-                   op_json TEXT NOT NULL, created_at INTEGER NOT NULL)
 ~~~
 
 Indexes:
@@ -362,7 +359,9 @@ Field status, stated honestly:
 - User task lists are not event-capable. The core keeps a periodic re-fetch
   fallback, but the shell no longer offers that view (**[DEFERRED]**, section 7).
 - Poll every 60 s with +/-10% jitter. Pause while the window is unfocused; on
-  refocus, poll only if the interval has elapsed.
+  refocus, poll only if the interval has elapsed. A poll that found no events
+  still counts as a completed sync, so a quiet project does not make every
+  refocus cost another round-trip.
 - Drain `has_more` up to 10 pages per tick so one burst cannot exhaust the
   request budget.
 - If the stored token is 23.5 hours old, or Asana rejects it, refresh the token and
@@ -425,8 +424,11 @@ drawer is the acceptance path.
 
 **Drawer.** Fixed width clamped to 300-440 px from the viewport (**[DEFERRED]**:
 user-resizable). Property rows for due date, assignee and section with a leading
-icon; Markdown description with a Textarea editor; subtasks with per-row
-completion and inline creation; a comment feed and composer. It closes on Esc, the
+icon; the due label comes from the same helper as the list, so a task with a due
+*time* shows its date instead of "No due date". Markdown description with a
+Textarea editor; subtasks with per-row completion and inline creation; a comment
+feed and composer. Both composers empty themselves on submit, so a second press
+cannot post the same text again. It closes on Esc, the
 close button, and a mouse-down anywhere outside it; clicks inside the drawer,
 including its Select popups, leave it open.
 
@@ -440,9 +442,13 @@ and bookmarks are **out of scope** for v1.
 scorer in `search.rs` (prefix and word-start weighted). `component::command` is
 **[DEFERRED]**; so are quick actions such as New Task and Sync Now.
 
-**Keyboard.** Esc closes the palette or drawer. Cmd/Ctrl+K toggles the palette; the
-binding is registered on the shell root and therefore needs a focused element to
-dispatch.
+**Keyboard.** Esc closes the palette or drawer. Cmd/Ctrl+K toggles the palette;
+the binding is registered on the shell root and therefore needs a focused element
+to dispatch. Enter commits whatever input has focus: the PAT gate signs in, the
+subtask composer creates, the comment composer posts, and the palette opens its
+best hit. Input subscriptions carry no window, so the intent is recorded and
+finished by the next render, which has one. The palette has no arrow-key
+selection.
 
 **Sync affordances.** While syncing, the content pane and drawer dim to 55%, the
 Refresh button shows a spinner, and a 2 px accent line marks activity. A
@@ -465,29 +471,34 @@ and view mode.
 ## 6. Acceptance gates
 
 These are the checks that must pass before a milestone is called done. They
-describe the current, runnable suite (55 tests: 16 transport, 15
-cache/optimistic/sync, 9 engine, 11 shell, 4 ranking), not an aspiration.
+describe the current, runnable suite (65 tests: 18 transport, 16
+cache/optimistic/sync, 12 engine, 15 shell, 4 ranking), not an aspiration.
 
 **Milestone 1 - transport.**
 
 - Wiremock coverage: envelope unwrapping, `limit=100`, `next_page.path`
-  verbatim, 429 retry, initial 412, `has_more`, 401 versus 403, POST not retried
-  on 5xx, `data` envelopes for `addProject` and `addTask`, and PUT for task
-  updates.
+  verbatim, 429 retry and its `Retry-After` delay, the initial 412 and an
+  expired-token 412, `has_more`, 401 versus 403, POST not retried on 5xx,
+  `data` envelopes for `addProject` and `addTask`, and PUT for task updates.
 - `cargo fmt --check` and `clippy -D warnings` clean.
 
 **Milestone 2 - core.**
 
 - Multi-homed memberships and synthesized section ordering.
 - Optimistic rollback, queue cascade, pending restore from `raw_json`.
-- 23.5 h token recrawl and tombstone handling.
+- 23.5 h token recrawl (asserted against the container refetch) and tombstone
+  handling.
 - My Tasks fallback never calls `/events`.
-- Echo suppression and story-event feed refresh.
+- Echo suppression of our own write, story-event feed refresh, and one row per
+  posted comment.
+- Subtask creation stays out of the project list, on the wire and in the cache.
 
 **Milestone 3 - shell.**
 
 - `#[gpui_kit::test]` state tests: auth transitions, stale `view_id` drop,
-  stale container payload drop, drawer open and close rules, inbox, palette.
+  stale container payload drop, drawer open and close rules, inbox, palette open
+  and Enter, an unlisted task never becoming a row, and a posted comment
+  rendering once.
 - The application builds with `cargo build -p asana-app`.
 - The benchmark procedure in 1.1 reports within the budgets on the reference
   machine.
@@ -511,13 +522,14 @@ cache/optimistic/sync, 9 engine, 11 shell, 4 ranking), not an aspiration.
 Deliberately tracked outside the gates, because they are improvements rather than
 current behaviour:
 
-- Paused-clock 429 tests (`tokio::time::pause`) and an API-level expired-token
-  412 test.
 - A kill-mid-mutation recovery test and a temp-to-real gid event test.
-- Engine-level echo-suppression test.
 - Page-level `SyncStateChanged.progress` reporting.
 - Cross-project move UI (the client branch exists).
 - Parallel per-task dispatch, replacing the sequential command loop.
+- Arrow-key selection in the palette.
+- A `tokio::time::pause` variant of the 429 test: the real-clock test asserts the
+  delay, but a paused clock cannot be used while an in-process HTTP exchange is
+  pending without tripping reqwest's own timeout.
 
 ---
 
@@ -555,7 +567,7 @@ Each correction is grounded in a measurement, the vendored OAS, or the code.
 | C5 | `NotFound` unit variant | `NotFound { message }` | The client carries Asana's message; the code and tests do that. |
 | C6 | `last_container_gid` setting | `active_container_gid` | That is the key the code and the fixture have always written. |
 | C7 | One schema version | Schema v2 with the pending-row partial index | Migration v2 exists and is tested. |
-| C8 | `pending_mutations` required | Optional and currently unused | Crash recovery uses `raw_json`; nothing writes the table. |
+| C8 | `pending_mutations` required | Table dropped | Crash recovery uses `raw_json`; nothing ever wrote the table, so the schema no longer creates it. |
 | C9 | Per-task FIFO so mutations never race | Sequential command loop; the queue is bookkeeping | The engine awaits each command, so writes are serialized by construction. |
 | C10 | Restore pending rows and re-fetch those gids | Restore from `raw_json`; the next poll reconciles | No forced refetch is implemented; state converges on the next sync. |
 | C11 | `SyncStateChanged { progress }` as pages land | `progress` is reserved and always `None` | Nothing produces it; stating otherwise was fiction. |

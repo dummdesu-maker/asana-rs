@@ -1,4 +1,4 @@
-//! `asana-rs` desktop entry point (SPEC3 section 5.1).
+//! `asana-rs` desktop entry point (SPEC4 section 5.1).
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -38,7 +38,7 @@ fn main() {
     }
     let core = start_core(db_path);
     // The shell gets a channel-only handle; this one owns the thread so the
-    // checkpoint in SPEC3 section 5.1 can be awaited after the window closes.
+    // checkpoint in SPEC4 section 5.1 can be awaited after the window closes.
     let shell_core = core.detach();
 
     gpui_kit::application()

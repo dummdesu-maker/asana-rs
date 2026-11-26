@@ -288,7 +288,7 @@ impl Engine {
             }
             CoreCommand::SetWindowFocused(focused) => {
                 self.focused = focused;
-                // SPEC3 section 4.5: poll on refocus only once the interval
+                // SPEC4 section 4.5: poll on refocus only once the interval
                 // has actually elapsed, so alt-tabbing cannot burn requests.
                 if focused && self.poll_is_due() {
                     self.poll_once().await;
@@ -1504,7 +1504,7 @@ impl CoreHandle {
 
     /// Asks the core to checkpoint and stop, then waits for its thread.
     ///
-    /// This is what makes the shutdown in SPEC3 section 5.1 real: the
+    /// This is what makes the shutdown in SPEC4 section 5.1 real: the
     /// checkpoint runs on the core thread before the process exits.
     pub fn join(mut self) {
         let _ = self.commands.send(CoreCommand::Shutdown);

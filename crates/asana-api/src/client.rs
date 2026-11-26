@@ -343,9 +343,7 @@ impl AsanaClient {
         }
     }
 
-    // -------------------------------------------------------------- writes
-
-    /// Creates a task (or a subtask when `parent` is set).
+    /// Creates a task, or a subtask when `parent` is set.
     pub async fn create_task(&self, task: &NewTask) -> Result<Task, ApiError> {
         let mut data = serde_json::Map::new();
         data.insert("name".to_string(), Value::String(task.name.clone()));

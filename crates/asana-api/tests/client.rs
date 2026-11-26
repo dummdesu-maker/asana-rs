@@ -1,4 +1,4 @@
-//! Transport-level behaviour of `AsanaClient` (SPEC3 Milestone 1 gate).
+//! Transport-level behaviour of `AsanaClient` (SPEC4 section 6, Milestone 1).
 
 use std::time::Duration;
 

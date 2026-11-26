@@ -2,7 +2,7 @@
 //!
 //! This crate owns everything that is not UI: the SQLite cache, the PAT store,
 //! the command/event seam, the optimistic mutation queue and the delta-sync
-//! watcher described in SPEC3 section 4.
+//! watcher described in SPEC4 section 4.
 //!
 //! Threading contract: the whole module is meant to run on one Tokio runtime
 //! owned by a dedicated OS thread. `rusqlite::Connection` is `!Sync`, so the

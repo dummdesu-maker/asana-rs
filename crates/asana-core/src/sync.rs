@@ -1,6 +1,6 @@
 //! Delta-sync policy: event classification and refresh decisions.
 //!
-//! Kept free of I/O so the rules in SPEC3 section 4.5 can be tested directly.
+//! Kept free of I/O so the rules in SPEC4 section 4.5 can be tested directly.
 
 use std::time::Duration;
 
@@ -146,7 +146,7 @@ pub const DEFAULT_TOKEN_TTL: Duration = Duration::from_secs(23 * 60 * 60 + 30 * 
 /// Default poll cadence.
 pub const DEFAULT_POLL_INTERVAL: Duration = Duration::from_secs(60);
 
-/// Spreads an interval by +/-10% (SPEC3 section 4.5).
+/// Spreads an interval by +/-10% (SPEC4 section 4.5).
 ///
 /// `entropy` is advanced by the caller, which keeps this deterministic and
 /// testable while still de-synchronising many clients.

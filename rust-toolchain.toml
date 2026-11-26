@@ -1,6 +1,6 @@
 # Pinned to the stable channel rather than an exact patch release so that
 # toolchain resolution never needs a network round-trip. The verified toolchain
-# for this tree is recorded in README.md (see "Toolchain").
+# for this tree is recorded in README.md, under "Build and run".
 [toolchain]
 channel = "stable"
 components = ["rustfmt", "clippy"]

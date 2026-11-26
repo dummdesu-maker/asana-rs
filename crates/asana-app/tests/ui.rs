@@ -1,4 +1,4 @@
-//! GPUI state tests for the shell (SPEC3 Milestone 3 gate).
+//! GPUI state tests for the shell (SPEC4 section 6, Milestone 3).
 
 use asana_app::AppShell;
 use asana_core::{

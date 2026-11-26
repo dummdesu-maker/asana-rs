@@ -9,7 +9,7 @@ license = "MIT OR Apache-2.0"
 publish = false
 
 [workspace.dependencies]
-# Pinned exactly (see SPEC3 section 1.2). The UI crates are wired in Milestone 3.
+# Pinned exactly (SPEC4 section 1.2); the UI crates are wired in.
 gpui-kit = { version = "=0.11.0", features = ["component", "assets"] }
 asana-api = { path = "crates/asana-api" }
 asana-core = { path = "crates/asana-core" }

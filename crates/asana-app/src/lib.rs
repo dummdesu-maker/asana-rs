@@ -1,4 +1,4 @@
-//! GPUI desktop shell for `asana-rs` (SPEC3 section 5).
+//! GPUI desktop shell for `asana-rs` (SPEC4 section 5).
 
 #![forbid(unsafe_code)]
 

@@ -6,7 +6,6 @@ license.workspace = true
 
 [dependencies]
 asana-core.workspace = true
-async-channel = "2.5"
 chrono = { version = "0.4", features = ["clock"] }
 gpui-kit.workspace = true
 sysinfo = "0.31"
@@ -14,8 +13,12 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
 [dev-dependencies]
-tokio = { version = "1.40", features = ["sync"] }
+# The shell receives the core's channel, so only its tests name the crate.
+async-channel = "2.5"
+# Re-declared with test-support for #[gpui_kit::test]; the runtime dependency
+# above stays feature-identical to the workspace pin.
 gpui-kit = { workspace = true, features = ["component", "assets", "test-support"] }
+tokio = { version = "1.40", features = ["sync"] }
 
 [[bin]]
 name = "asana-rs"

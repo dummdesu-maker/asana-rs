@@ -1,5 +1,5 @@
 //! Optimistic mutation bookkeeping: per-task ordering, inverse operations,
-//! cascade-on-failure and echo suppression (SPEC3 section 4.4).
+//! cascade-on-failure and echo suppression (SPEC4 section 4.4).
 
 use std::collections::{HashMap, VecDeque};
 

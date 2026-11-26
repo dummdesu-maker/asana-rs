@@ -639,7 +639,7 @@ impl AppShell {
     }
 
     /// Palette entry for a list row (the index is kept incrementally, per
-    /// SPEC3 section 4.3, so the palette does not go stale between snapshots).
+    /// SPEC4 section 4.3, so the palette does not go stale between snapshots).
     fn search_entry(task: &TaskListItem) -> SearchTaskEntry {
         SearchTaskEntry {
             gid: task.gid.clone(),
@@ -1166,7 +1166,7 @@ impl AppShell {
         };
         let query = input.read(cx).value().to_string();
         // Borrow the names: cloning every title per keystroke is avoidable work
-        // at the 10k-task scale SPEC3 targets.
+        // at the 10k-task fixture SPEC4 section 1.1 measures.
         let names: Vec<&str> = self
             .search_index
             .iter()

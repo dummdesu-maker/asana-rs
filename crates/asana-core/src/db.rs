@@ -1,4 +1,4 @@
-//! SQLite cache: schema, migrations and queries (SPEC3 section 4.1).
+//! SQLite cache: schema, migrations and queries (SPEC4 section 4.1).
 //!
 //! One connection, one owner thread. Callers pass in the typed API models and
 //! get back protocol payloads; nothing here knows about HTTP.
@@ -153,12 +153,6 @@ impl Db {
                      token TEXT NOT NULL,
                      updated_at INTEGER NOT NULL
                  );
-                 CREATE TABLE pending_mutations (
-                     id INTEGER PRIMARY KEY,
-                     task_gid TEXT NOT NULL,
-                     op_json TEXT NOT NULL,
-                     created_at INTEGER NOT NULL
-                 );
                  CREATE INDEX idx_projects_workspace ON projects(workspace_gid, archived);
                  CREATE INDEX idx_sections_container_pos ON sections(container_gid, position);
                  CREATE INDEX idx_memberships_container_pos
@@ -171,7 +165,7 @@ impl Db {
             )?;
         }
         if version < 2 {
-            // SPEC3 section 4.1: pending rows are probed on every start.
+            // SPEC4 section 4.1: pending rows are probed on every start.
             self.conn.execute_batch(
                 "BEGIN;
                  CREATE INDEX IF NOT EXISTS idx_tasks_sync_pending
