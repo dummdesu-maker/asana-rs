@@ -187,6 +187,15 @@ The container kind is stored with its gid; a My Tasks section move is refused
 before mutating; event drops warn and the channel is roomier; the suite gains
 echo, expired-token, Retry-After, palette-Enter and view-mode coverage.
 
+### Twenty-first pass — true field attribution
+
+A field from a second project still appeared under the first one: attribution only
+existed for the active project's settings, so any other field was treated as
+workspace-wide. Loading a task detail now reads `custom_field_settings` for every
+project the task belongs to, so each definition knows all of its projects and the
+list, board and drawer hide it where it is not declared. Clicking a project's name
+collapses its group, like the chevron.
+
 ### Twentieth pass — unique ids and project-scoped chips
 
 Opening the drawer panicked in debug builds with "Duplicate a11y node id": the

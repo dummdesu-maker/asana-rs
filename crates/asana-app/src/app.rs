@@ -1668,11 +1668,22 @@ impl AppShell {
                             .flex_shrink_0()
                             .bg(crate::theme::avatar(&project.name).0),
                     )
-                    .child(
-                        Label::new(project.name.clone())
-                            .text_sm()
-                            .font_weight(FontWeight::MEDIUM),
-                    )
+                    .child({
+                        let name_gid = project.gid.clone();
+                        div()
+                            .id(ElementId::Name(
+                                format!("project-name-{}", project.gid).into(),
+                            ))
+                            .cursor_pointer()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.toggle_project_collapsed(&name_gid, cx);
+                            }))
+                            .child(
+                                Label::new(project.name.clone())
+                                    .text_sm()
+                                    .font_weight(FontWeight::MEDIUM),
+                            )
+                    })
                     .child(div().flex_1());
                 if is_active {
                     header = header.child(

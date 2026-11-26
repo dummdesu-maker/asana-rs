@@ -822,6 +822,25 @@ impl Engine {
             }
         }
 
+        // Read the field settings of every project the task belongs to, so a
+        // field is only listed under the project that declares it.
+        for project_gid in self
+            .db
+            .task_detail(&task_gid, None)
+            .ok()
+            .flatten()
+            .map(|detail| {
+                detail
+                    .projects
+                    .iter()
+                    .map(|project| project.gid.clone())
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default()
+        {
+            self.refresh_project_fields(&client, &project_gid).await;
+        }
+
         let subtasks = match client.subtasks(&task_gid).await {
             Ok(list) => {
                 for task in &list {
