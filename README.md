@@ -86,11 +86,9 @@ compiler, so they belong on CI.
 
 ## Documentation
 
-- [SPEC4.md](SPEC4.md): authoritative specification, with budgets and deferred work
-- [AUDIT.md](AUDIT.md): code audit and open defects
-- [SPEC-AUDIT.md](SPEC-AUDIT.md): conformance record for the previous revision (SPEC3)
+- [SPEC4.md](SPEC4.md): authoritative specification, with budgets, deferred work and a changelog of the corrections
+- [AUDIT.md](AUDIT.md): code audit, fix log and remaining defects
 - [specs/SOURCE.md](specs/SOURCE.md): pinned OAS commit, checksum and licence
-- [SPEC3.md](SPEC3.md), [SPEC2.md](SPEC2.md), [SPEC.md](SPEC.md), [SPEC2-ERRATA.md](SPEC2-ERRATA.md): history
 
 ## CI
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Deterministically subset the vendored Asana OAS (SPEC3 section 3.1).
+"""Deterministically subset the vendored Asana OAS (SPEC4 section 3.1).
 
 The full document is ~3.5 MB and defines 460+ schemas; generating all of them
 is slow and surfaces unsupported unions. This script keeps only the paths the

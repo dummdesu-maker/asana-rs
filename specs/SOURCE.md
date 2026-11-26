@@ -29,9 +29,9 @@ The upstream `Asana/openapi` repository is published under the MIT licence.
 The document is redistributed here unmodified for local code generation only.
 See https://github.com/Asana/openapi/blob/master/LICENSE for the canonical text.
 
-Note: SPEC3 section 3.1 asked for "Apache-2.0 attribution". The upstream
-repository ships an MIT licence; SPEC4 section 3.1 records MIT as the contract,
-so this file and the specification now agree.
+Note: an earlier draft asked for "Apache-2.0 attribution". The upstream repository
+ships an MIT licence; SPEC4 section 3.1 records MIT as the contract, so this file
+and the specification agree.
 
 ## Findings from exercising the document
 

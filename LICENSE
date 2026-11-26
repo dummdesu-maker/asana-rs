@@ -1,0 +1,11 @@
+asana-rs is distributed under the terms of either of the following licences,
+at your option:
+
+  - Apache License, Version 2.0
+    https://www.apache.org/licenses/LICENSE-2.0
+
+  - MIT License
+    https://opensource.org/licenses/MIT
+
+This mirrors the "MIT OR Apache-2.0" declaration in Cargo.toml. The canonical
+texts live at the URLs above; they are not duplicated here.

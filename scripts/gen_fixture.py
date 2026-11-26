@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Generate the deterministic 10k-task SQLite fixture used by --bench-startup.
 
-The schema mirrors SPEC3 section 4.1 closely enough for startup measurements:
+The schema mirrors SPEC4 section 4.1 closely enough for startup measurements:
 Milestone 2 owns the real migrations, this script only seeds data.
 
 Usage:

@@ -1,9 +1,10 @@
 # asana-rs — full audit
 
-Audited at `513f8c0` (working tree clean). Documentation conformance is
-audited separately in [SPEC-AUDIT.md](SPEC-AUDIT.md). The first fix batch is recorded in
-[Fix log](#fix-log) at the end of this document; everything not listed there is
-still open.
+Snapshot at `513f8c0`, with the fix log appended afterwards. Requirement
+citations point at [SPEC4](SPEC4.md), which superseded the earlier drafts and
+moved the unfinished shell work to its deferred section. The first fix batch is
+recorded in [Fix log](#fix-log) at the end of this document; anything not fixed
+there is still open.
 
 Method: read every module end to end
 (`asana-api`, `asana-core`, `asana-app`, tests, scripts, CI), cross-checked the
@@ -79,31 +80,31 @@ Fix: set `let mut result` instead of early `return`, or wrap the body so the
 | # | Where | Defect |
 |---|-------|--------|
 | 1 | `asana-api/src/client.rs:498-503` | `next_page.path` **already contains** `limit` and `offset` (OAS: *"a relative path containing the query parameters to fetch for next_page"*, example `/tasks/12345/attachments?limit=2&offset=...`). The code appends `&offset=...` again, sending the parameter twice. Same value today, so Asana tolerates it, but it is spec-invalid and will break on a stricter server or proxy. Fix: use `path` verbatim when present, else build from `offset`. |
-| 2 | `asana-app/src/app.rs:338-341` | `TaskDetailLoaded` is accepted when `selected_task.is_none()`, so closing the drawer while a detail request is in flight **reopens it** on arrival. SPEC3 §4.3 says drop when `requested_gid != selected_task_gid`. |
+| 2 | `asana-app/src/app.rs:338-341` | `TaskDetailLoaded` is accepted when `selected_task.is_none()`, so closing the drawer while a detail request is in flight **reopens it** on arrival. SPEC4 §4.3 says drop when `requested_gid != selected_task_gid`. |
 | 3 | `asana-app/src/app.rs:1416-1430` | The root is `div().flex()` (a row) whose children include `status`, so the status strip renders as a **vertical column right of the drawer**, not below the panes. Needs an outer `v_flex`: row(sidebar, body, drawer) + status. |
 | 4 | `asana-app/src/app.rs:359-366` | `self.status` is set on every toast and never cleared → the strip shows the last message forever (and duplicates every toast already shown as a notification). |
-| 5 | `asana-core/src/sync.rs:82-92` | `story` events are dropped: only `task` and `section` resource types are triaged. SPEC3 §4.5 lists `story` explicitly ("a project subscription bubbles up task, subtask and story events"). New comments from other users never appear until the drawer is reopened. Fix: on a `story` event, refetch that task's stories (event `parent.gid`). |
-| 6 | `asana-app/src/app.rs:267-280` | `search_index` is only filled by `SnapshotLoaded`; `TaskCreated`/`TaskUpdated`/`TaskDeleted`/`TempIdReplaced` do not maintain it, though SPEC3 §4.3 requires incremental maintenance. The palette goes stale until a refresh. |
-| 7 | `asana-app/src/app.rs:320-327` | `TempIdReplaced` re-keys `self.tasks` only — not `selected_task`, `detail`, `subtasks` or `search_index` (SPEC3 §4.3: "re-keys its selection, drawer, and search index"). A drawer opened on a temp gid keeps a dead id. |
+| 5 | `asana-core/src/sync.rs:82-92` | `story` events are dropped: only `task` and `section` resource types are triaged. SPEC4 §4.5 lists `story` explicitly ("a project subscription bubbles up task, subtask and story events"). New comments from other users never appear until the drawer is reopened. Fix: on a `story` event, refetch that task's stories (event `parent.gid`). |
+| 6 | `asana-app/src/app.rs:267-280` | `search_index` is only filled by `SnapshotLoaded`; `TaskCreated`/`TaskUpdated`/`TaskDeleted`/`TempIdReplaced` do not maintain it, though SPEC4 §4.3 requires incremental maintenance. The palette goes stale until a refresh. |
+| 7 | `asana-app/src/app.rs:320-327` | `TempIdReplaced` re-keys `self.tasks` only — not `selected_task`, `detail`, `subtasks` or `search_index` (SPEC4 §4.3: "re-keys its selection, drawer, and search index"). A drawer opened on a temp gid keeps a dead id. |
 | 8 | `asana-app/src/app.rs:927-942`, `db.rs:918-937` | The "Comments" feed renders **every** story, including system stories (`assigned`, `marked complete`), which have no `text_md` → author name with an empty body. Filter to `resource_subtype == "comment"` (or render system stories as one-line activity). |
 | 9 | `asana-app/src/app.rs:619-667` | `save_title` / `save_notes` send an update even when the value is unchanged → pointless PUT, echo churn, extra polls. Compare against `detail` first. |
 | 10 | `asana-core/src/engine.rs:371`, `:412`, `:417-420` | No-op leftovers: `let _ = pat;`, `workspaces.clear();` (and the `mut`), and `if let Some(container) = self.container.clone() { ...; let _ = container; }`. `if self.container.is_some()` says what is meant. |
 | 11 | `asana-core/src/db.rs:1164-1196` | `InverseOp::RestoreTask` restores `notes_md` but not `notes`/`html_notes`, so a rolled-back description leaves `tasks.notes` holding the rejected text; the two columns silently diverge. (Display is right — `notes_md` is what renders.) |
 | 12 | `asana-api/src/client.rs:352-366` + `engine.rs:910-914` | Subtask creation (`POST /tasks/{parent}/subtasks`) includes the workspace project in `projects`. Asana documents subtask creation without a project membership; this is untested against the live API and may 400. Worth a live check before trusting inline subtasks. |
-| 13 | `asana-app/src/app.rs:721-736` | `palette_results` clones **every** task name into a fresh `Vec<String>` on every render/keystroke (10k allocations for the bench fixture). SPEC3 §5.2 wants an in-memory `nucleo-matcher` index — at minimum rank over borrowed `&str`. |
+| 13 | `asana-app/src/app.rs:721-736` | `palette_results` clones **every** task name into a fresh `Vec<String>` on every render/keystroke (10k allocations for the bench fixture). Rank over borrowed `&str` instead; SPEC4 §5.2 accepts the local scorer. |
 | 14 | `asana-app/src/app.rs:379-410` | `rebuild_rows` clones every task into `Row` plus a fresh `row_sizes` on every core event. Acceptable at 836 rows, O(n) churn at 10k. |
-| 15 | `asana-core/src/engine.rs:1378-1386` | The core loop `await`s each command, so a write **blocks** command handling **and** the poll ticker for up to the 30 s request timeout. SPEC3 §4.4's per-task FIFO queue implies concurrent keys were intended; today `OptimisticQueue` is effectively a pending flag. With one command stream this is safe, just not the described design. |
-| 16 | `asana-core/src/engine.rs:266-271` | On refocus it polls unconditionally; SPEC3 §4.5 says poll on refocus only "if at least 60 s elapsed". Extra `/events` call per focus change. |
-| 17 | `asana-core/src/sync.rs:124` | Poll interval has no ±10 % jitter (SPEC3 §4.5). |
-| 18 | `asana-core/src/db.rs:159-165` | `CREATE INDEX idx_tasks_sync_pending ON tasks(sync_pending) WHERE sync_pending = 1` (SPEC3 §4.1) is missing. `pending_tasks()` is a full scan — fine at 10k, but the schema does not match the spec. |
+| 15 | `asana-core/src/engine.rs:1378-1386` | The core loop `await`s each command, so a write **blocks** command handling **and** the poll ticker for up to the 30 s request timeout. SPEC4 §4.4 documents this serialization but keeps parallel per-task dispatch as a hardening goal; today `OptimisticQueue` is effectively a pending flag. |
+| 16 | `asana-core/src/engine.rs:266-271` | On refocus it polls unconditionally; SPEC4 §4.5 says poll on refocus only "if at least 60 s elapsed". Extra `/events` call per focus change. |
+| 17 | `asana-core/src/sync.rs:124` | Poll interval has no ±10 % jitter (SPEC4 §4.5). |
+| 18 | `asana-core/src/db.rs:159-165` | `CREATE INDEX idx_tasks_sync_pending ON tasks(sync_pending) WHERE sync_pending = 1` (SPEC4 §4.1) is missing. `pending_tasks()` is a full scan — fine at 10k, but the schema does not match the spec. |
 | 19 | `asana-core/src/engine.rs:240` | `last_workspace_gid` is only written by `SelectWorkspace`, which the app never sends → workspace selection never persists (and there is no workspace switcher; see gaps). |
 | 20 | `asana-core/src/engine.rs:507-508` | `self.view_id = self.view_id.max(view_id)`: a stale `SelectProject` would still switch the container but be stamped with the *newer* id, so the UI would accept data for the wrong container. Assign `view_id` and reject older ids instead. |
 
 ## P3 — spec mismatches, gaps and dead code
 
-### Requirements not implemented
+### Requirements deferred or not implemented (SPEC4 section 7)
 
-| SPEC3 | Requirement | Reality |
+| SPEC4 | Requirement | Status |
 |-------|-------------|---------|
 | §5.1 | Window title "Asana", 1280x800, min 900x600, icon | `main.rs:46` uses `WindowOptions::default()` — no title, no size, no minimum |
 | §5.1 | Graceful shutdown: send `Shutdown`, `wal_checkpoint(TRUNCATE)` | No close hook; `CoreCommand::Shutdown` is never sent, so `engine.rs:1388` is unreachable |
@@ -168,7 +169,7 @@ with no consumer:
 | 91 | "Still open for M3: VirtualList, UI tests, bench" | All three landed |
 | 129 | "Still open for M4: DatePicker, assignee/section Select, Cmd/Ctrl+K" | All three landed |
 | 183 | "Move to section row of section buttons" | It is a `Select` dropdown |
-| 116 | Broken emphasis/backtick around "`18 ms" | Markdown typo |
+| 116 | Broken backtick before "18 ms" | Markdown typo |
 | 190 | Test named `updating_a_task_uses_put` | `updating_a_task_uses_put_and_only_sends_changed_fields` |
 
 ---
@@ -207,15 +208,16 @@ Each item below is fixed, with a regression test where the bug was behavioural.
 | P2-16 refocus polling | Refocus polls only when `poll_interval` has elapsed. Test `refocusing_does_not_poll_before_the_interval`. |
 | P2-17 jitter | The core loop uses a re-armed jittered deadline (+/-10%, `sync::jittered_interval`) instead of a fixed ticker. Test `poll_jitter_stays_within_ten_percent`. |
 | P2-18 missing index | Schema v2 adds `idx_tasks_sync_pending`; the migration test asserts version 2 and the index. |
-| P2-19 workspace persistence | Selecting a project or My Tasks now resolves the workspace and writes `last_workspace_gid`, so the next launch has users and projects. |
+| P2-19 workspace persistence | Selecting a project resolves the workspace and writes `last_workspace_gid`, so the next launch has users and projects. |
 | P2-20 stale stamping | `SelectProject`/`SelectMyTasks` drop a `view_id` older than the current one instead of rebinding the container. Test `a_stale_project_selection_is_dropped`. |
 | SPEC 5.1 window | 1280x800 centered, 900x600 minimum, title "Asana". |
 | SPEC 5.1 shutdown | The shell sends `Shutdown` when dropped; `CoreHandle::join` sends it and waits for the core thread, so `PRAGMA wal_checkpoint(TRUNCATE)` actually runs before exit. |
 ### Still open
 
-- **P2 (latent/perf):** the blocking core loop (item 15) is the one design item deliberately deferred: it needs the mutation path split into prepare/await/outcome with per-task sequencing, which is a refactor of its own rather than a patch. Still open with it: unverified `projects` on subtask creation (item 12) and `rebuild_rows` cloning every row per event (item 14).
-- **P3 (spec gaps):** app icon, bench skipping network, workspace switcher, "+ Add Task" and `N`, `Resizable` drawer, `due_at` path, palette via `component::command`, overdue badge/assignee pill/subtask count, sync progress, generated types, `nucleo-matcher`, refetch-on-Init, `last_container_gid` key name, release-build CI job.
-- **Dead surface kept on purpose:** `DueUpdate::DateTime`, `SyncStateChanged.progress` and `SelectWorkspace` are unreachable *today* but are required by SPEC3, so they stay until the UI that consumes them lands.
+- **Hardening (SPEC4 §6.1):** parallel per-task dispatch instead of the sequential command loop (item 15); a live check of `projects` on subtask creation (item 12); `rebuild_rows` churn (item 14); page-level sync progress; cross-project move UI.
+- **Deferred by SPEC4 §7:** workspace switcher, My Tasks view, container-level quick add and `N`, due-time editing, user-resizable drawer, collapsible sections, board drag-and-drop, the `component::command` palette, app icon, generated types, server-side inbox activity.
+- **Release gate:** `cargo build --release -p asana-app` on `windows-latest` is not in CI yet; the workflow has never run here because no remote is configured.
+- **Dead surface kept on purpose:** `DueUpdate::DateTime`, `SyncStateChanged.progress` and `SelectWorkspace` are unreachable today but specified in SPEC4, so they stay until the UI that consumes them lands.
 
 ## Suggested fix order
 

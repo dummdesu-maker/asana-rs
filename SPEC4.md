@@ -1,7 +1,8 @@
 # Project Specification: `asana-rs` (Native Rust Asana Client with GPUI)
 
-**Version:** SPEC4. Supersedes `SPEC.md`, `SPEC2.md` and `SPEC3.md`; the
-corrections that produced it are listed in section 8.
+**Version:** SPEC4. Supersedes the earlier drafts and their review notes; those
+files have been removed from the tree. The corrections that produced this
+document are listed in section 8.
 
 **Basis for this document.** Every quantitative claim here was measured or
 verified against something real: the code at `d08a214`, the pinned dependency
@@ -541,11 +542,11 @@ current behaviour:
 
 ---
 
-## 8. Changelog: SPEC3 to SPEC4
+## 8. Changelog: previous revision (SPEC3) to SPEC4
 
 Each correction is grounded in a measurement, the vendored OAS, or the code.
 
-| # | SPEC3 | SPEC4 | Why |
+| # | Previous (SPEC3) | SPEC4 | Why |
 |---|-------|-------|-----|
 | C1 | Startup < 100 ms from `main()` | Two budgets: at most 800 ms total, at most 50 ms window-visible to first row | Measured 589.3 ms, of which 546 ms is platform work; the old target cannot be met by application code. |
 | C2 | "Window opens immediately (< 30 ms)" | Removed; platform cost reported as about 546 ms | Measured: 419 ms for window and DirectX device creation alone. |
