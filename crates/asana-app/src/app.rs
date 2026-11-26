@@ -20,7 +20,7 @@ use gpui_kit::component::{
     checkbox::Checkbox,
     date_picker::{DatePicker, DatePickerEvent, DatePickerState, DateTime as PickerDateTime},
     h_flex,
-    input::{Input, InputState, Textarea, TextareaState},
+    input::{Input, InputEvent, InputState, Textarea, TextareaState},
     label::Label,
     notification::{Notification, NotificationType},
     scroll::ScrollableElement as _,
@@ -33,6 +33,23 @@ use gpui_kit::component::{IndexPath, WindowExt as _};
 use gpui_kit::*;
 
 actions!(asana_app_shortcuts, [TogglePalette, CloseOverlay]);
+
+/// Work an input asks for on Enter.
+///
+/// Input subscriptions are handed a context but no window, and clearing an
+/// InputState (or opening the drawer pickers) needs one, so the intent is
+/// recorded here and executed by the next render, which has both.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PendingSubmit {
+    /// Commit the PAT from the auth gate.
+    SignIn,
+    /// Create the subtask typed into the composer.
+    Subtask,
+    /// Post the comment typed into the composer.
+    Comment,
+    /// Open the best palette hit for the current query.
+    PaletteTop,
+}
 
 /// One entry of an assignee or section picker.
 #[derive(Clone)]
@@ -121,7 +138,13 @@ pub struct AppShell {
     _section_subscription: Option<Subscription>,
     pickers_preselected: bool,
     pending_toasts: Vec<(ToastLevel, String)>,
+    /// Enter pressed somewhere; resolved by the next render, which has a window.
+    pending_submit: Option<PendingSubmit>,
     _activation: Option<Subscription>,
+    _pat_subscription: Option<Subscription>,
+    _subtask_subscription: Option<Subscription>,
+    _comment_subscription: Option<Subscription>,
+    _palette_subscription: Option<Subscription>,
     subtask_input: Entity<InputState>,
     comment_input: Entity<InputState>,
     notifications: Vec<NotificationEntry>,
@@ -147,6 +170,24 @@ impl AppShell {
             KeyBinding::new("cmd-k", TogglePalette, None),
             KeyBinding::new("escape", CloseOverlay, None),
         ]);
+
+        // Enter is the only keyboard path into these inputs. The handler cannot
+        // touch a window, so it records the intent and the render pass finishes
+        // the job.
+        let subscribe_enter = |input: &Entity<InputState>,
+                               submit: PendingSubmit,
+                               cx: &mut Context<Self>|
+         -> Subscription {
+            cx.subscribe(input, move |this, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    this.pending_submit = Some(submit);
+                    cx.notify();
+                }
+            })
+        };
+        let pat_subscription = subscribe_enter(&pat_input, PendingSubmit::SignIn, cx);
+        let subtask_subscription = subscribe_enter(&subtask_input, PendingSubmit::Subtask, cx);
+        let comment_subscription = subscribe_enter(&comment_input, PendingSubmit::Comment, cx);
 
         let activation = cx.observe_window_activation(window, |this, window, cx| {
             let focused = window.is_window_active();
@@ -208,6 +249,11 @@ impl AppShell {
             _section_subscription: None,
             pickers_preselected: false,
             pending_toasts: Vec::new(),
+            pending_submit: None,
+            _pat_subscription: Some(pat_subscription),
+            _subtask_subscription: Some(subtask_subscription),
+            _comment_subscription: Some(comment_subscription),
+            _palette_subscription: None,
             subtask_input,
             comment_input,
             notifications: Vec::new(),
@@ -246,6 +292,25 @@ impl AppShell {
     pub fn begin_connecting(&mut self) {
         self.connecting = true;
         self.pat_error = None;
+    }
+
+    /// Types into the comment composer (UI tests only).
+    #[doc(hidden)]
+    pub fn set_comment_draft(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.comment_input
+            .update(cx, |state, cx| state.set_value(text, window, cx));
+    }
+
+    /// Current comment composer text (UI tests only).
+    #[doc(hidden)]
+    pub fn comment_draft(&self, cx: &App) -> String {
+        self.comment_input.read(cx).value().to_string()
+    }
+
+    /// Submits the comment composer the way its Send button and Enter do.
+    #[doc(hidden)]
+    pub fn submit_comment(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.send_comment(window, cx);
     }
 
     /// Task currently open in the detail drawer.
@@ -566,13 +631,20 @@ impl AppShell {
         }
     }
 
-    fn merge_search_entry(&mut self, entry: SearchTaskEntry) {
+    fn merge_search_entry(&mut self, mut entry: SearchTaskEntry) {
         match self
             .search_index
             .iter_mut()
             .find(|item| item.gid == entry.gid)
         {
-            Some(existing) => *existing = entry,
+            Some(existing) => {
+                // List rows carry no project name; dropping the indexed one
+                // would empty the palette subtitle until the next snapshot.
+                if entry.project_name.is_none() {
+                    entry.project_name = existing.project_name.take();
+                }
+                *existing = entry;
+            }
             None => self.search_index.push(entry),
         }
     }
@@ -626,7 +698,7 @@ impl AppShell {
         self.rows = rows;
     }
 
-    fn connect(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+    fn connect(&mut self, cx: &mut Context<Self>) {
         let token = self.pat_input.read(cx).value().to_string();
         if token.trim().is_empty() {
             self.pat_error = Some("The personal access token is empty".to_string());
@@ -965,6 +1037,17 @@ impl AppShell {
             return;
         };
         let notes = input.read(cx).value().to_string();
+        // Same text as the drawer already shows: a PUT here would only churn
+        // the echo registry and the poll.
+        if self
+            .detail
+            .as_ref()
+            .is_some_and(|detail| detail.notes_md == notes)
+        {
+            self.notes_edit = None;
+            cx.notify();
+            return;
+        }
         self.send(CoreCommand::UpdateTask {
             task_gid,
             name: None,
@@ -976,19 +1059,23 @@ impl AppShell {
         cx.notify();
     }
 
-    fn add_subtask(&mut self, cx: &mut Context<Self>) {
+    fn add_subtask(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(parent_gid) = self.selected_task.clone() else {
             return;
         };
-        let name = self.subtask_input.read(cx).value().to_string();
-        if name.trim().is_empty() {
+        let name = self.subtask_input.read(cx).value().trim().to_string();
+        if name.is_empty() {
             return;
         }
+        // Clearing before the network round-trip is what keeps a second Enter
+        // from creating a duplicate; the optimistic row is the feedback.
+        self.subtask_input
+            .update(cx, |state, cx| state.clean(window, cx));
         self.send(CoreCommand::CreateTask {
             container_gid: self.active_container.clone(),
             section_gid: None,
             parent_gid: Some(parent_gid),
-            name: name.trim().to_string(),
+            name,
             notes: None,
             due: None,
             assignee_gid: None,
@@ -996,19 +1083,38 @@ impl AppShell {
         cx.notify();
     }
 
-    fn send_comment(&mut self, cx: &mut Context<Self>) {
+    fn send_comment(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(task_gid) = self.selected_task.clone() else {
             return;
         };
-        let text = self.comment_input.read(cx).value().to_string();
-        if text.trim().is_empty() {
+        let text = self.comment_input.read(cx).value().trim().to_string();
+        if text.is_empty() {
             return;
         }
-        self.send(CoreCommand::AddComment {
-            task_gid,
-            text: text.trim().to_string(),
-        });
+        self.comment_input
+            .update(cx, |state, cx| state.clean(window, cx));
+        self.send(CoreCommand::AddComment { task_gid, text });
         cx.notify();
+    }
+
+    /// Finishes an Enter press that needed a window.
+    fn run_pending_submit(
+        &mut self,
+        submit: PendingSubmit,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match submit {
+            PendingSubmit::SignIn => self.connect(cx),
+            PendingSubmit::Subtask => self.add_subtask(window, cx),
+            PendingSubmit::Comment => self.send_comment(window, cx),
+            PendingSubmit::PaletteTop => {
+                if let Some(entry) = self.palette_results(cx).into_iter().next() {
+                    self.close_palette(cx);
+                    self.open_task(entry.gid, window, cx);
+                }
+            }
+        }
     }
 
     // --------------------------------------------------------------- palette
@@ -1016,6 +1122,13 @@ impl AppShell {
     fn open_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.palette_input.is_none() {
             let input = cx.new(|cx| InputState::new(window, cx).placeholder("Search tasks..."));
+            self._palette_subscription =
+                Some(cx.subscribe(&input, |this, _, event: &InputEvent, cx| {
+                    if matches!(event, InputEvent::PressEnter { .. }) {
+                        this.pending_submit = Some(PendingSubmit::PaletteTop);
+                        cx.notify();
+                    }
+                }));
             self.palette_input = Some(input);
         }
         self.palette_open = true;
@@ -1025,6 +1138,7 @@ impl AppShell {
     fn close_palette(&mut self, cx: &mut Context<Self>) {
         self.palette_open = false;
         self.palette_input = None;
+        self._palette_subscription = None;
         cx.notify();
     }
 
@@ -1394,10 +1508,10 @@ impl AppShell {
                     .text_color(if detail.overdue { danger } else { muted }),
             )
             .child(
-                Label::new(match detail.due_on.clone() {
-                    Some(due) => due,
-                    None => "No due date".to_string(),
-                })
+                Label::new(
+                    due_label(detail.due_on.as_deref(), detail.due_at.as_deref())
+                        .unwrap_or_else(|| "No due date".to_string()),
+                )
                 .text_sm()
                 .text_color(if detail.overdue { danger } else { muted }),
             )
@@ -1523,7 +1637,9 @@ impl AppShell {
                                 .icon(IconName::Plus)
                                 .label("Add")
                                 .compact()
-                                .on_click(cx.listener(|this, _, _, cx| this.add_subtask(cx))),
+                                .on_click(
+                                    cx.listener(|this, _, window, cx| this.add_subtask(window, cx)),
+                                ),
                         ),
                 )
                 .child(div().h(px(1.)).bg(border))
@@ -1539,7 +1655,11 @@ impl AppShell {
                                 .icon(IconName::Send)
                                 .label("Send")
                                 .compact()
-                                .on_click(cx.listener(|this, _, _, cx| this.send_comment(cx))),
+                                .on_click(
+                                    cx.listener(|this, _, window, cx| {
+                                        this.send_comment(window, cx)
+                                    }),
+                                ),
                         ),
                 )
                 .into_any_element(),
@@ -1604,7 +1724,7 @@ impl AppShell {
                             } else {
                                 "Connect"
                             })
-                            .on_click(cx.listener(|this, _, window, cx| this.connect(window, cx))),
+                            .on_click(cx.listener(|this, _, _, cx| this.connect(cx))),
                     ),
             )
             .into_any_element()
@@ -2507,6 +2627,10 @@ impl Render for AppShell {
             window.push_notification(Notification::new().message(message).with_type(kind), cx);
         }
 
+        if let Some(submit) = self.pending_submit.take() {
+            self.run_pending_submit(submit, window, cx);
+        }
+
         if !self.authenticated {
             return self.render_auth_gate(cx);
         }
@@ -2713,12 +2837,22 @@ fn avatar(name: &str, size: f32, background: Hsla, foreground: Hsla) -> AnyEleme
         .into_any_element()
 }
 
+/// The date to show for a task, preferring due_on and falling back to the date
+/// part of due_at, so the list, the board and the drawer cannot disagree about
+/// a task that carries a due time.
+fn due_label(due_on: Option<&str>, due_at: Option<&str>) -> Option<String> {
+    due_on
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+        .or_else(|| {
+            due_at
+                .filter(|value| !value.is_empty())
+                .map(|value| value.chars().take(10).collect())
+        })
+}
+
 fn due_text(task: &TaskListItem) -> Option<String> {
-    task.due_on.clone().or_else(|| {
-        task.due_at
-            .clone()
-            .map(|value| value.chars().take(10).collect())
-    })
+    due_label(task.due_on.as_deref(), task.due_at.as_deref())
 }
 
 fn due_chip(due: String, overdue: bool, muted: Hsla, danger: Hsla, background: Hsla) -> AnyElement {

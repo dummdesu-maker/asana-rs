@@ -6,7 +6,7 @@
 use std::path::Path;
 
 use asana_api::{Project, Section, Story, Task, User, Workspace};
-use chrono::{NaiveDate, Utc};
+use chrono::Utc;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::protocol::{
@@ -383,11 +383,15 @@ impl Db {
     // ------------------------------------------------------------------ tasks
 
     /// Writes the full task row, including the authoritative payload.
-    fn write_task_row(&self, task: &Task) -> Result<(), DbError> {
+    ///
+    /// Takes the connection so a caller can keep the row in its own transaction:
+    /// the update paths also rewrite memberships, and half of that pair landing
+    /// would leave the list joining a membership to a row that was never written.
+    fn write_task_row_on(conn: &Connection, task: &Task) -> Result<(), DbError> {
         let notes_md =
             crate::markdown::notes_to_markdown(task.notes.as_deref(), task.html_notes.as_deref());
         let raw_json = serde_json::to_string(task)?;
-        self.conn.execute(
+        conn.execute(
             "INSERT INTO tasks (gid, parent_gid, name, completed, due_on, due_at, assignee_gid,
                                 assignee_name, notes, html_notes, notes_md, num_subtasks,
                                 modified_at, sync_pending, raw_json)
@@ -428,108 +432,33 @@ impl Db {
     }
 
     /// Upserts a task and refreshes its project memberships.
+    ///
+    /// One transaction: the row and its memberships either both land or neither
+    /// does, so the list can never join a membership to a missing row.
     pub fn upsert_task(&mut self, task: &Task) -> Result<(), DbError> {
         let transaction = self.conn.transaction()?;
-        transaction.execute_batch("SAVEPOINT upsert_task")?;
-        let result = (|| -> Result<(), DbError> {
-            let notes_md = crate::markdown::notes_to_markdown(
-                task.notes.as_deref(),
-                task.html_notes.as_deref(),
-            );
-            let raw_json = serde_json::to_string(task)?;
+        Self::write_task_row_on(&transaction, task)?;
+
+        for (container_gid, section_gid) in membership_hints(task) {
+            let position: i64 = transaction
+                .query_row(
+                    "SELECT COALESCE(MAX(position), -1) + 1 FROM task_memberships
+                     WHERE container_gid = ?1",
+                    params![container_gid],
+                    |row| row.get(0),
+                )
+                .unwrap_or(0);
             transaction.execute(
-                "INSERT INTO tasks (gid, parent_gid, name, completed, due_on, due_at, assignee_gid,
-                                    assignee_name, notes, html_notes, notes_md, num_subtasks,
-                                    modified_at, sync_pending, raw_json)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, 0, ?14)
-                 ON CONFLICT(gid) DO UPDATE SET
-                     parent_gid = excluded.parent_gid,
-                     name = excluded.name,
-                     completed = excluded.completed,
-                     due_on = excluded.due_on,
-                     due_at = excluded.due_at,
-                     assignee_gid = excluded.assignee_gid,
-                     assignee_name = excluded.assignee_name,
-                     notes = excluded.notes,
-                     html_notes = excluded.html_notes,
-                     notes_md = excluded.notes_md,
-                     num_subtasks = excluded.num_subtasks,
-                     modified_at = excluded.modified_at,
-                     sync_pending = 0,
-                     raw_json = excluded.raw_json",
-                params![
-                    task.gid,
-                    task.parent.as_ref().map(|parent| parent.gid.clone()),
-                    task.name.clone().unwrap_or_default(),
-                    task.completed as i64,
-                    task.due_on,
-                    task.due_at,
-                    task.assignee.as_ref().map(|user| user.gid.clone()),
-                    task.assignee.as_ref().and_then(|user| user.name.clone()),
-                    task.notes,
-                    task.html_notes,
-                    notes_md,
-                    task.num_subtasks as i64,
-                    task.modified_at,
-                    raw_json
-                ],
+                "INSERT INTO task_memberships (task_gid, container_gid, section_gid, position)
+                 VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(task_gid, container_gid) DO UPDATE SET
+                     section_gid = excluded.section_gid",
+                params![task.gid, container_gid, section_gid, position],
             )?;
-
-            let mut memberships: Vec<(String, Option<String>)> = task
-                .memberships
-                .iter()
-                .filter_map(|membership| {
-                    membership.project.as_ref().map(|project| {
-                        (
-                            project.gid.clone(),
-                            membership
-                                .section
-                                .as_ref()
-                                .map(|section| section.gid.clone()),
-                        )
-                    })
-                })
-                .collect();
-            if memberships.is_empty() {
-                memberships = task
-                    .projects
-                    .iter()
-                    .map(|project| (project.gid.clone(), None))
-                    .collect();
-            }
-
-            for (container_gid, section_gid) in memberships {
-                let position: i64 = transaction
-                    .query_row(
-                        "SELECT COALESCE(MAX(position), -1) + 1 FROM task_memberships
-                         WHERE container_gid = ?1",
-                        params![container_gid],
-                        |row| row.get(0),
-                    )
-                    .unwrap_or(0);
-                transaction.execute(
-                    "INSERT INTO task_memberships (task_gid, container_gid, section_gid, position)
-                     VALUES (?1, ?2, ?3, ?4)
-                     ON CONFLICT(task_gid, container_gid) DO UPDATE SET
-                         section_gid = excluded.section_gid",
-                    params![task.gid, container_gid, section_gid, position],
-                )?;
-            }
-            Ok(())
-        })();
-
-        match result {
-            Ok(()) => {
-                transaction.execute_batch("RELEASE upsert_task")?;
-                transaction.commit()?;
-                Ok(())
-            }
-            Err(err) => {
-                transaction.execute_batch("ROLLBACK TO upsert_task; RELEASE upsert_task")?;
-                transaction.commit()?;
-                Err(err)
-            }
         }
+
+        transaction.commit()?;
+        Ok(())
     }
 
     /// Replaces the tasks of a container from a full paginated refresh.
@@ -576,11 +505,12 @@ impl Db {
                 ])?;
             }
         }
-        transaction.commit()?;
-
+        // The rows join the same transaction as their memberships, so a failure
+        // cannot commit a list that points at task rows this refresh never wrote.
         for task in tasks {
-            self.write_task_row(task)?;
+            Self::write_task_row_on(&transaction, task)?;
         }
+        transaction.commit()?;
         Ok(())
     }
 
@@ -594,15 +524,18 @@ impl Db {
     }
 
     /// Deletes a task and its dependent rows.
-    pub fn delete_task(&self, task_gid: &str) -> Result<(), DbError> {
-        self.conn.execute(
+    ///
+    /// One transaction: a task that lost its stories but kept its memberships
+    /// would still render in every container it was homed in.
+    pub fn delete_task(&mut self, task_gid: &str) -> Result<(), DbError> {
+        let transaction = self.conn.transaction()?;
+        transaction.execute(
             "DELETE FROM task_memberships WHERE task_gid = ?1",
             params![task_gid],
         )?;
-        self.conn
-            .execute("DELETE FROM stories WHERE task_gid = ?1", params![task_gid])?;
-        self.conn
-            .execute("DELETE FROM tasks WHERE gid = ?1", params![task_gid])?;
+        transaction.execute("DELETE FROM stories WHERE task_gid = ?1", params![task_gid])?;
+        transaction.execute("DELETE FROM tasks WHERE gid = ?1", params![task_gid])?;
+        transaction.commit()?;
         Ok(())
     }
 
@@ -1279,9 +1212,35 @@ impl Db {
             .execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?;
         Ok(())
     }
+}
 
-    /// Today's date in the user's local zone, exposed for tests.
-    pub fn today_local(&self) -> NaiveDate {
-        chrono::Local::now().date_naive()
+/// The projects a task belongs to and the section it sits in, taken from the
+/// authoritative payload.
+///
+/// Falls back to the project list when Asana omits memberships, which the create
+/// response can do.
+fn membership_hints(task: &Task) -> Vec<(String, Option<String>)> {
+    let mut memberships: Vec<(String, Option<String>)> = task
+        .memberships
+        .iter()
+        .filter_map(|membership| {
+            membership.project.as_ref().map(|project| {
+                (
+                    project.gid.clone(),
+                    membership
+                        .section
+                        .as_ref()
+                        .map(|section| section.gid.clone()),
+                )
+            })
+        })
+        .collect();
+    if memberships.is_empty() {
+        memberships = task
+            .projects
+            .iter()
+            .map(|project| (project.gid.clone(), None))
+            .collect();
     }
+    memberships
 }

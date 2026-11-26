@@ -372,12 +372,8 @@ impl Engine {
 
         self.emit_snapshot();
 
-        let pat = match self.store.get_pat() {
-            Ok(Some(pat)) if !pat.is_empty() => pat,
-            Ok(_) => {
-                self.emit(CoreEvent::AuthRequired { reason: None });
-                return;
-            }
+        let signed_in = match self.store.get_pat() {
+            Ok(token) => token.is_some_and(|token| !token.is_empty()),
             Err(err) => {
                 self.emit(CoreEvent::AuthRequired {
                     reason: Some(err.to_string()),
@@ -385,7 +381,10 @@ impl Engine {
                 return;
             }
         };
-        let _ = pat;
+        if !signed_in {
+            self.emit(CoreEvent::AuthRequired { reason: None });
+            return;
+        }
 
         let client = match self.client().await {
             Ok(client) => client,
@@ -415,7 +414,7 @@ impl Engine {
         }
 
         match client.workspaces().await {
-            Ok(mut workspaces) => {
+            Ok(workspaces) => {
                 if let Err(err) = self.db.upsert_workspaces(&workspaces) {
                     self.toast(ToastLevel::Error, format!("cache write failed: {err}"));
                 }
@@ -426,14 +425,12 @@ impl Engine {
                     self.refresh_workspace(&workspace_gid).await;
                 }
                 self.emit_snapshot();
-                workspaces.clear();
             }
             Err(err) => self.handle_api_error(&err, "could not list workspaces"),
         }
 
-        if let Some(container) = self.container.clone() {
+        if self.container.is_some() {
             self.refresh_container().await;
-            let _ = container;
         }
     }
 
@@ -1333,6 +1330,9 @@ impl Engine {
         let mut delta = classify(&events, &project_gid);
         let story_tasks = std::mem::take(&mut delta.story_tasks);
         if delta.is_empty() && story_tasks.is_empty() {
+            // A poll that found nothing is still a completed sync. Leaving the
+            // clock alone made every window refocus pay for another round-trip.
+            self.last_synced_at = Some(Utc::now().timestamp());
             self.emit(CoreEvent::SyncStateChanged {
                 syncing: false,
                 last_synced_at: self.last_synced_at,

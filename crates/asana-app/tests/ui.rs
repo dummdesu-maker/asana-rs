@@ -639,3 +639,61 @@ fn posting_a_comment_renders_it_once(cx: &mut TestAppContext) {
         "the posted comment must render once"
     );
 }
+
+/// A composer that keeps its text after Send posts the same comment again on the
+/// next click. One command per submission, and the field empties.
+#[gpui_kit::test]
+fn submitting_a_comment_clears_the_composer(cx: &mut TestAppContext) {
+    let (commands, mut sent) = tokio::sync::mpsc::unbounded_channel();
+    let (_events_tx, events) = async_channel::bounded(8);
+    let (window, shell) = open_shell(cx, CoreHandle::new_detached(commands, events));
+    shell.update(cx, |view, _| view.request_task("t1".into()));
+    apply(
+        cx,
+        window,
+        &shell,
+        CoreEvent::TaskDetailLoaded {
+            requested_gid: "t1".into(),
+            task: TaskDetail {
+                gid: "t1".into(),
+                name: "Ship it".into(),
+                completed: false,
+                notes_md: String::new(),
+                due_on: None,
+                due_at: None,
+                overdue: false,
+                parent_gid: None,
+                assignee: None,
+                projects: Vec::new(),
+                section_gid: None,
+                modified_at: None,
+                sync_pending: false,
+            },
+            subtasks: Vec::new(),
+            stories: Vec::new(),
+        },
+    );
+
+    cx.update_window(window.into(), |_, window, cx| {
+        shell.update(cx, |view, cx| {
+            view.set_comment_draft("hello", window, cx);
+            view.submit_comment(window, cx);
+            assert_eq!(
+                view.comment_draft(cx),
+                "",
+                "the composer must empty after submitting"
+            );
+            // A second press with the empty box must not post anything.
+            view.submit_comment(window, cx);
+        })
+    })
+    .expect("submit the comment");
+
+    let mut posted = 0;
+    while let Ok(command) = sent.try_recv() {
+        if matches!(command, asana_core::CoreCommand::AddComment { .. }) {
+            posted += 1;
+        }
+    }
+    assert_eq!(posted, 1, "one submission, one comment");
+}
