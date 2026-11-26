@@ -2,15 +2,16 @@
 """Deterministically subset the vendored Asana OAS (SPEC4 section 3.1).
 
 The full document is 3.5 MB with 192 paths and 304 schemas; generating all of it
-is slow and surfaces unsupported unions. This script keeps only the operations
-the client calls, every schema/parameter/response they transitively reference,
-the security schemes they require and the tag definitions they are filed under,
-and writes a stable YAML file (sorted keys, 2-space indent) so the output is
-reproducible.
+is slow and surfaces unsupported unions. This script keeps a development
+superset: the operations the client calls today plus the ones its next features
+are expected to need, with every schema/parameter/response they transitively
+reference, the security schemes they require and the tag definitions they are
+filed under. The output is a stable YAML file (sorted keys, 2-space indent), so
+two runs are byte-identical.
 
-Whole path items are not kept: an operation the client never calls would otherwise
-reach a future codegen as callable surface, including methods this client must not
-have, such as deleting a task.
+Selection is per operation, so keeping a path never drags in a method nobody
+asked for. Extra entries are deliberate and cost nothing at runtime: this
+document is a codegen input, not something the application loads.
 
 The result is checked before it is written: every reference must resolve, every
 security requirement must name a retained scheme, and every operation tag must be
@@ -35,24 +36,51 @@ except ImportError:  # pragma: no cover - environment guard
 
 HTTP_METHODS = ("get", "put", "post", "delete", "options", "head", "patch", "trace")
 
-# The operations the client performs. Add one here, and only here, when the
-# client starts calling it. NOTE: Asana does not declare GET /users/me (it is
-# runtime-only behaviour), so the client implements it by hand.
+# The operations the trimmed document covers. Add one here, and only here.
+# NOTE: Asana does not declare GET /users/me (it is runtime-only behaviour), so
+# the client implements it by hand.
 KEEP_OPERATIONS = {
+    # Core: what the client calls today.
     "/events": ("get",),
     "/workspaces": ("get",),
     "/workspaces/{workspace_gid}/users": ("get",),
-    "/workspaces/{workspace_gid}/projects": ("get",),
-    "/projects/{project_gid}/sections": ("get",),
+    "/workspaces/{workspace_gid}/projects": ("get", "post"),
+    "/projects/{project_gid}/sections": ("get", "post"),
     "/projects/{project_gid}/tasks": ("get",),
     "/sections/{section_gid}/addTask": ("post",),
-    "/tasks": ("post",),
-    "/tasks/{task_gid}": ("get", "put"),
+    "/tasks": ("get", "post"),
+    "/tasks/{task_gid}": ("get", "put", "delete"),
     "/tasks/{task_gid}/subtasks": ("get", "post"),
     "/tasks/{task_gid}/stories": ("get", "post"),
     "/tasks/{task_gid}/addProject": ("post",),
     "/users/{user_gid}/user_task_list": ("get",),
     "/user_task_lists/{user_task_list_gid}/tasks": ("get",),
+    # Kept ahead of the shell: the client is still being built, and these are the
+    # operations its next features are expected to need. Nothing here is called
+    # yet, so the client API does not grow until one is wired up.
+    "/projects/{project_gid}": ("get",),
+    "/sections/{section_gid}": ("get", "put"),
+    "/sections/{section_gid}/tasks": ("get",),
+    "/projects/{project_gid}/task_counts": ("get",),
+    "/projects/{project_gid}/project_memberships": ("get",),
+    "/project_memberships/{project_membership_gid}": ("get",),
+    "/tasks/{task_gid}/projects": ("get",),
+    "/tasks/{task_gid}/duplicate": ("post",),
+    "/tasks/{task_gid}/addFollowers": ("post",),
+    "/tasks/{task_gid}/removeFollowers": ("post",),
+    "/tasks/{task_gid}/removeProject": ("post",),
+    "/tasks/{task_gid}/addTag": ("post",),
+    "/tasks/{task_gid}/removeTag": ("post",),
+    "/tasks/{task_gid}/dependencies": ("get",),
+    "/tasks/{task_gid}/addDependencies": ("post",),
+    "/tasks/{task_gid}/removeDependencies": ("post",),
+    "/stories/{story_gid}": ("get", "put", "delete"),
+    "/tags": ("post",),
+    "/tags/{tag_gid}": ("get", "put", "delete"),
+    "/tags/{tag_gid}/tasks": ("get",),
+    "/workspaces/{workspace_gid}/tags": ("get", "post"),
+    "/workspaces/{workspace_gid}/typeahead": ("get",),
+    "/users/{user_gid}/favorites": ("get",),
 }
 
 

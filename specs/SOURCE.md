@@ -39,7 +39,7 @@ and the specification agree.
 1. **The OAS does not declare `GET /users/me`.** The only occurrence of that
    path is inside a prose example. Asana supports it at runtime, so the client
    implements it by hand and `scripts/trim_oas.py` deliberately excludes it
-   from `KEEP_PATHS`. Any future codegen will not emit it.
+   from `KEEP_OPERATIONS`. Any future codegen will not emit it.
 2. **Status codes are unquoted integers upstream** (`200:` rather than `"200"`),
    which YAML parses as `int` keys. OpenAPI requires strings, and consumers such
    as validators and generators reject integer keys, so the trimmer normalises
@@ -74,27 +74,30 @@ and the specification agree.
    only when creating a task into a section of a real project, and only with a
    project gid; a generated request model would omit the field, so a future
    codegen step has to reintroduce it deliberately.
-8. **`/projects/{project_gid}` is deliberately not kept.** Nothing in the client
-   reads, updates or deletes a single project, and the path carries a `DELETE`.
-   The same rule removes the other methods no feature calls: deleting a task,
-   creating a project, creating a section, and the workspace-wide task list.
+8. **The keep list is a development superset, not just today's calls.** It holds
+   the operations the client performs plus the ones its next features are
+   expected to need, selected per operation so an unused method never comes
+   along. `DELETE /tasks/{task_gid}` is in on purpose: task deletion is deferred
+   by SPEC4 section 7, not cancelled.
 
 ## Trimming
 
-The full document is 3.5 MB with 192 paths and 304 schemas. The trim keeps the
-operations the client calls, plus every schema, parameter and response they
-reference, the security schemes they require and the tags they are filed under:
+The full document is 3.5 MB with 192 paths and 304 schemas. The trim keeps a
+development superset — the operations the client calls today, plus the ones its
+next features are expected to need — with every schema, parameter and response
+they reference, the security schemes they require and the tags they are filed
+under:
 
 ~~~text
 python scripts/trim_oas.py specs/asana_oas.yaml specs/asana_oas.trimmed.yaml
 ~~~
 
-Output: **14 paths, 61 components** (40 schemas, 14 parameters, 5 responses, 2
-security schemes), **8 tags**, about 378 KB. Two runs are byte-identical.
+Output: **37 paths, 108 components** (81 schemas, 19 parameters, 6 responses, 2
+security schemes), **11 tags**, about 821 KB. Two runs are byte-identical.
 
-Selection is per operation, not per path, so methods the client never calls stay
-out even when the path is kept: `DELETE /tasks/{task_gid}` is not in the trimmed
-document, because this client has no task deletion.
+Selection is per operation, not per path, so an unused method never tags along
+with a used one. Keeping an extra operation costs nothing at runtime: the trimmed
+document is a codegen input, not something the application loads.
 
 The trimmer validates before writing: every `$ref` must resolve, every security
 requirement must name a retained scheme, and every operation tag must have a

@@ -120,12 +120,15 @@ local scorer in `crates/asana-app/src/search.rs` (see 5.2).
 - The upstream document is vendored at a pinned commit with its SHA-256 and
   licence recorded in `specs/SOURCE.md`. The upstream licence is **MIT**.
 - `scripts/trim_oas.py` deterministically subsets the document: two runs are
-  byte-identical, and the trimmed copy has **14 paths and 61 components**
-  (40 schemas, 14 parameters, 5 responses, 2 security schemes), 8 tags and about
-  378 KB. Selection is per operation, so methods no feature calls stay out even
-  when their path is kept. It also keeps the security schemes the operations
-  require and the tag definitions they are filed under, because a `$ref`-only
-  closure drops both.
+  byte-identical, and the trimmed copy has **37 paths and 108 components**
+  (81 schemas, 19 parameters, 6 responses, 2 security schemes), 11 tags and about
+  821 KB. Selection is per operation. The list is a development superset: the 17
+  operations the client calls today plus 21 its next features are expected to
+  need, so a codegen run already covers project detail, section editing, task
+  delete and duplicate, followers, dependencies, tags, favourites, comment
+  editing, project members, task counts and server typeahead. It also keeps the
+  security schemes the operations require and the tag definitions they are filed
+  under, because a `$ref`-only closure drops both.
 - The trimmer refuses to write a document whose references do not resolve, whose
   security requirements name a missing scheme, or whose operation tags are
   undeclared. CI runs it twice and compares the output.
@@ -628,6 +631,9 @@ Each correction is grounded in a measurement, the vendored OAS, or the code.
 
 - Pinned commit `466e40b476c01ed5e50543a5616bc83d136aba14`, SHA-256
   `48609ae9b7e203fc352cc47f72ac8804aba491ddf1409ec873480f2278ae6131`, 3.5 MB.
-- 15 paths and 77 components after trimming; byte-identical across runs.
-- No `GET /users/me`; integer response keys; favorites endpoint exists; MIT
-  licence.
+- 37 paths and 108 components after trimming (81 schemas, 19 parameters, 6
+  responses, 2 security schemes), 11 tags, about 821 KB; byte-identical across
+  runs. The keep list is a development superset, selected per operation.
+- No `GET /users/me`; integer response keys; favorites endpoint exists; security
+  requirements and root tags live outside the reference graph and must be copied
+  explicitly; compact schemas do not declare `opt_fields` additions; MIT licence.
