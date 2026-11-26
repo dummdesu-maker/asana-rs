@@ -313,6 +313,14 @@ impl AppShell {
         self.send_comment(window, cx);
     }
 
+    /// Records what the comment composer's Enter handler records, so a test can
+    /// exercise the render pass that finishes it (UI tests only).
+    #[doc(hidden)]
+    pub fn request_comment_submit(&mut self, cx: &mut Context<Self>) {
+        self.pending_submit = Some(PendingSubmit::Comment);
+        cx.notify();
+    }
+
     /// Task currently open in the detail drawer.
     pub fn selected_task(&self) -> Option<&str> {
         self.selected_task.as_deref()

@@ -26,12 +26,12 @@ polish/docs.
 |---|---|---|
 | Format | `cargo fmt --check` | clean |
 | Lints | `cargo clippy --workspace --all-targets -- -D warnings` | clean |
-| Tests | `cargo test --workspace` | 65 passed, 0 failed |
+| Tests | `cargo test --workspace` | 66 passed, 0 failed |
 | Build | `cargo build -p asana-app` | clean |
 | CLI | `asana-rs --print-db-path` | resolves the cache path |
 | Docs | no citation of a deleted spec, no broken code span | clean |
 
-Suite split: 18 transport, 16 cache/optimistic/sync, 12 engine, 15 shell, 4
+Suite split: 18 transport, 16 cache/optimistic/sync, 12 engine, 16 shell, 4
 ranking.
 
 ---
@@ -63,6 +63,7 @@ fails on the old code.
 | The restored container type was guessed from the project cache and could resolve a project as a user task list | `active_container_kind` is persisted with `active_container_gid`; the old heuristic only runs for caches written before it |
 | A section move inside My Tasks was accepted, written optimistically, then rejected and rolled back | Refused before the optimistic write, with a warning toast |
 | `memberships` was sent on create (not a create field) and could carry an empty project gid | Emitted only with a real project, and only when a section was asked for |
+| A created subtask appeared nowhere until the drawer was reopened: it is not a list row, and nothing refreshed the parent's drawer | The engine re-emits the parent's detail payload when a subtask it owns is created |
 | A container refresh committed memberships and then wrote task rows one call at a time; `delete_task` ran three statements | Both are single transactions; the row writer takes the connection |
 | Leftover no-ops in `bootstrap`: `let _ = pat;`, `workspaces.clear();` and `if let Some(container) = ... { let _ = container; }` | Removed |
 | `Db::today_local` was dead | Removed |
@@ -87,8 +88,9 @@ fails on the old code.
 
 Closed in this pass: echo suppression, an expired-token 412, the `Retry-After`
 delay, a real palette open and Enter, an unlisted task never becoming a row, one
-row per posted comment, the cleared composer, subtask creation, and the recrawl
-assertion (it now checks the container refetch, not just a request count).
+row per posted comment, the cleared composer, the Enter-to-render hand-off,
+subtask creation and its parent drawer refresh, and the recrawl assertion (it
+now checks the container refetch, not just a request count).
 
 Still uncovered:
 

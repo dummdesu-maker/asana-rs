@@ -1013,6 +1013,8 @@ impl Engine {
             Some(Container::Project { gid }) => Some(gid.clone()),
             _ => None,
         };
+        // Kept for the drawer refresh below, because the request takes ownership.
+        let parent_for_drawer = parent_gid.clone();
         let new_task = NewTask {
             name,
             projects: container_gid
@@ -1039,6 +1041,13 @@ impl Engine {
                     gid: server.gid.clone(),
                 });
                 self.emit_task_updated(&server.gid);
+                // A subtask is not a list row, so the only place it can appear is
+                // the parent drawer: re-emit that payload while it is open.
+                if let Some(parent) = &parent_for_drawer
+                    && self.selected_task.as_deref() == Some(parent.as_str())
+                {
+                    self.emit_selected_detail(parent);
+                }
             }
             Err(error) => {
                 let _ = self.db.delete_task(&temp_gid);

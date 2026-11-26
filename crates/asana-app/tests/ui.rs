@@ -731,3 +731,62 @@ fn submitting_a_comment_clears_the_composer(cx: &mut TestAppContext) {
     }
     assert_eq!(posted, 1, "one submission, one comment");
 }
+
+/// Enter records an intent and the next render finishes it, because the
+/// subscription has no window. This covers that hand-off.
+#[gpui_kit::test]
+fn enter_in_the_composer_posts_on_the_next_render(cx: &mut TestAppContext) {
+    let (commands, mut sent) = tokio::sync::mpsc::unbounded_channel();
+    let (_events_tx, events) = async_channel::bounded(8);
+    let (window, shell) = open_shell(cx, CoreHandle::new_detached(commands, events));
+    shell.update(cx, |view, _| view.request_task("t1".into()));
+    apply(
+        cx,
+        window,
+        &shell,
+        CoreEvent::TaskDetailLoaded {
+            requested_gid: "t1".into(),
+            task: TaskDetail {
+                gid: "t1".into(),
+                name: "Ship it".into(),
+                completed: false,
+                notes_md: String::new(),
+                due_on: None,
+                due_at: None,
+                overdue: false,
+                parent_gid: None,
+                assignee: None,
+                projects: Vec::new(),
+                section_gid: None,
+                modified_at: None,
+                sync_pending: false,
+            },
+            subtasks: Vec::new(),
+            stories: Vec::new(),
+        },
+    );
+
+    cx.update_window(window.into(), |_, window, cx| {
+        shell.update(cx, |view, cx| {
+            view.set_comment_draft("hello", window, cx);
+            // What the Enter subscription does; no window in hand.
+            view.request_comment_submit(cx);
+        });
+        shell.update(cx, |_view, cx| cx.notify());
+        window.refresh();
+    })
+    .expect("render after Enter");
+
+    assert_eq!(
+        shell.update(cx, |view, cx| view.comment_draft(cx)),
+        "",
+        "the render pass must finish the Enter request"
+    );
+    let mut posted = 0;
+    while let Ok(command) = sent.try_recv() {
+        if matches!(command, asana_core::CoreCommand::AddComment { .. }) {
+            posted += 1;
+        }
+    }
+    assert_eq!(posted, 1, "Enter posts exactly one comment");
+}

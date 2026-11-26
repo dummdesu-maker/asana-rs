@@ -759,6 +759,18 @@ async fn creating_a_subtask_keeps_it_out_of_the_project_list() {
         "a subtask must not join the project list"
     );
 
+    // The subtask is still real: it belongs to its parent and has to be cached
+    // there, or the drawer would never show it.
+    let subtasks = engine.db().subtasks("t1").expect("subtasks");
+    assert_eq!(
+        subtasks
+            .iter()
+            .map(|item| item.name.as_str())
+            .collect::<Vec<_>>(),
+        vec!["A subtask"],
+        "the created subtask must be cached under its parent"
+    );
+
     let created = collect(&rx).into_iter().find_map(|event| match event {
         CoreEvent::TaskCreated { container_gid, .. } => Some(container_gid),
         _ => None,
