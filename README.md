@@ -189,7 +189,9 @@ A rejected PAT logs `asana request failed error=Asana rejected the personal acce
 
 - **Board view**: List/Board buttons in the header switch the center pane; the choice is persisted (`CoreCommand::SaveViewMode`). Board mode renders one horizontally scrolling column per section plus a *No section* column, with cards showing title, due date, assignee and a completion checkbox; clicking a card opens the drawer.
 - **Moving cards**: the drawer has a *Section* `Select` driving `CoreCommand::MoveTaskToSection`. SPEC3 allows the section picker as the acceptance criterion; drag-and-drop is deliberately not implemented yet (GPUI's drag/drop API needs its own verification pass).
-- **Notifications**: core toasts now surface both in the status strip and through `window.push_notification` so GPUI Kit renders them above the view.
+- **Notifications**: core toasts surface in the status strip, through `window.push_notification`, and in the **Inbox** view (sidebar badge, newest first, `Clear` to reset). The inbox is session-scoped: it records what the core reported while the app was running (sync failures, rejected writes, connectivity), not Asana's server-side activity feed.
+- **Outside click**: pressing the mouse on the list, board or sidebar closes the detail drawer; clicks inside the drawer, including its `Select` popups, leave it open.
+- **Rows**: list rows span the full pane width and the whole row is a click target, not just the title.
 - **Focus pause**: an activation observer sends `CoreCommand::SetWindowFocused`, so delta polling pauses while the window is unfocused and resumes on return.
 - **Shortcuts**: `Ctrl/Cmd+K` palette, `Esc` closes palette/drawer. The `N` quick-add shortcut is still open.
 

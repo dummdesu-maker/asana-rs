@@ -343,6 +343,35 @@ fn the_authenticated_shell_renders_sections_and_rows(cx: &mut TestAppContext) {
     .expect("render the authenticated shell");
 }
 
+/// Toasts feed the inbox; opening it clears the badge.
+#[gpui_kit::test]
+fn toasts_land_in_the_inbox(cx: &mut TestAppContext) {
+    let (window, shell) = open_shell(cx, fake_core());
+
+    apply(
+        cx,
+        window,
+        &shell,
+        CoreEvent::Toast {
+            level: ToastLevel::Error,
+            message: "could not refresh the view".into(),
+        },
+    );
+    assert_eq!(shell.update(cx, |view, _| view.notification_count()), 1);
+    assert_eq!(shell.update(cx, |view, _| view.unread_notifications()), 1);
+
+    shell.update(cx, |view, cx| view.select_inbox(cx));
+    assert!(shell.update(cx, |view, _| view.inbox_open()));
+    assert_eq!(shell.update(cx, |view, _| view.unread_notifications()), 0);
+
+    // Rendering the inbox must not panic, even with entries present.
+    cx.update_window(window.into(), |_, window, cx| {
+        shell.update(cx, |_view, cx| cx.notify());
+        window.refresh();
+    })
+    .expect("render the inbox");
+}
+
 #[gpui_kit::test]
 fn palette_opens_and_closes(cx: &mut TestAppContext) {
     let (window, shell) = open_shell(cx, fake_core());

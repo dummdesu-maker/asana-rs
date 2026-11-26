@@ -51,6 +51,14 @@ impl SelectItem for PickerItem {
     }
 }
 
+/// One entry of the in-app inbox.
+#[derive(Clone)]
+struct NotificationEntry {
+    level: ToastLevel,
+    message: String,
+    at: String,
+}
+
 /// One flattened row of the center list: a section header or a task.
 #[derive(Clone)]
 enum Row {
@@ -103,6 +111,9 @@ pub struct AppShell {
     _activation: Option<Subscription>,
     subtask_input: Entity<InputState>,
     comment_input: Entity<InputState>,
+    notifications: Vec<NotificationEntry>,
+    unread_notifications: usize,
+    show_inbox: bool,
     _pump: Task<()>,
 }
 
@@ -183,6 +194,9 @@ impl AppShell {
             pending_toasts: Vec::new(),
             subtask_input,
             comment_input,
+            notifications: Vec::new(),
+            unread_notifications: 0,
+            show_inbox: false,
             _activation: Some(activation),
             _pump: pump,
         }
@@ -218,6 +232,21 @@ impl AppShell {
     /// Task currently open in the detail drawer.
     pub fn selected_task(&self) -> Option<&str> {
         self.selected_task.as_deref()
+    }
+
+    /// Number of inbox entries.
+    pub fn notification_count(&self) -> usize {
+        self.notifications.len()
+    }
+
+    /// Unread badge count.
+    pub fn unread_notifications(&self) -> usize {
+        self.unread_notifications
+    }
+
+    /// Whether the inbox view is showing.
+    pub fn inbox_open(&self) -> bool {
+        self.show_inbox
     }
 
     /// Whether the command palette is open.
@@ -417,8 +446,7 @@ impl AppShell {
                 if !self.authenticated && level == ToastLevel::Error {
                     self.pat_error = Some(message.clone());
                 }
-                self.pending_toasts.push((level, message.clone()));
-                self.status = Some((level, message));
+                self.push_notification(level, message);
             }
         }
     }
@@ -499,6 +527,7 @@ impl AppShell {
     }
 
     fn select_project(&mut self, project_gid: String, cx: &mut Context<Self>) {
+        self.show_inbox = false;
         self.view_id += 1;
         self.active_container = Some(project_gid.clone());
         self.send(CoreCommand::SelectProject {
@@ -512,11 +541,45 @@ impl AppShell {
         let Some(workspace) = self.active_workspace.clone() else {
             return;
         };
+        self.show_inbox = false;
         self.view_id += 1;
         self.send(CoreCommand::SelectMyTasks {
             view_id: self.view_id,
             workspace_gid: workspace,
         });
+        cx.notify();
+    }
+
+    /// Records a notification for the inbox and shows it as a toast too.
+    fn push_notification(&mut self, level: ToastLevel, message: String) {
+        let at = chrono::Local::now().format("%H:%M").to_string();
+        self.notifications.insert(
+            0,
+            NotificationEntry {
+                level,
+                message: message.clone(),
+                at,
+            },
+        );
+        self.notifications.truncate(200);
+        if !self.show_inbox {
+            self.unread_notifications = self.unread_notifications.saturating_add(1);
+        }
+        self.pending_toasts.push((level, message.clone()));
+        self.status = Some((level, message));
+    }
+
+    /// Opens the inbox (used by the sidebar and by tests).
+    #[doc(hidden)]
+    pub fn select_inbox(&mut self, cx: &mut Context<Self>) {
+        self.show_inbox = true;
+        self.unread_notifications = 0;
+        cx.notify();
+    }
+
+    fn clear_notifications(&mut self, cx: &mut Context<Self>) {
+        self.notifications.clear();
+        self.unread_notifications = 0;
         cx.notify();
     }
 
@@ -1418,18 +1481,21 @@ impl AppShell {
             cx.theme().success
         };
 
-        let my_tasks_active = self
-            .active_container
-            .as_deref()
-            .map(|gid| !self.projects.iter().any(|project| project.gid == gid))
-            .unwrap_or(false);
+        let my_tasks_active = !self.show_inbox
+            && self
+                .active_container
+                .as_deref()
+                .map(|gid| !self.projects.iter().any(|project| project.gid == gid))
+                .unwrap_or(false);
+        let unread = self.unread_notifications;
 
         let projects: Vec<SidebarMenuItem> = self
             .projects
             .iter()
             .map(|project| {
                 let gid = project.gid.clone();
-                let active = self.active_container.as_deref() == Some(project.gid.as_str());
+                let active = !self.show_inbox
+                    && self.active_container.as_deref() == Some(project.gid.as_str());
                 SidebarMenuItem::new(project.name.clone())
                     .icon(IconName::Hash)
                     .active(active)
@@ -1478,12 +1544,34 @@ impl AppShell {
             )
             .child(
                 SidebarGroup::<SidebarMenu>::new("Work").child(
-                    SidebarMenu::new().child(
-                        SidebarMenuItem::new("My Tasks")
-                            .icon(IconName::CircleCheckBig)
-                            .active(my_tasks_active)
-                            .on_click(cx.listener(|this, _, _, cx| this.select_my_tasks(cx))),
-                    ),
+                    SidebarMenu::new()
+                        .child(
+                            SidebarMenuItem::new("Inbox")
+                                .icon(IconName::Inbox)
+                                .active(self.show_inbox)
+                                .suffix(move |_window: &mut Window, cx: &mut App| {
+                                    if unread == 0 {
+                                        return div().into_any_element();
+                                    }
+                                    div()
+                                        .px_1()
+                                        .rounded_full()
+                                        .bg(cx.theme().primary)
+                                        .child(
+                                            Label::new(unread.to_string())
+                                                .text_xs()
+                                                .text_color(cx.theme().primary_foreground),
+                                        )
+                                        .into_any_element()
+                                })
+                                .on_click(cx.listener(|this, _, _, cx| this.select_inbox(cx))),
+                        )
+                        .child(
+                            SidebarMenuItem::new("My Tasks")
+                                .icon(IconName::CircleCheckBig)
+                                .active(my_tasks_active)
+                                .on_click(cx.listener(|this, _, _, cx| this.select_my_tasks(cx))),
+                        ),
                 ),
             )
             .child(
@@ -1521,6 +1609,7 @@ impl AppShell {
                     .count();
                 h_flex()
                     .id(ElementId::Name(format!("section-{gid}").into()))
+                    .w_full()
                     .h(px(36.))
                     .px_3()
                     .gap_2()
@@ -1579,9 +1668,9 @@ impl AppShell {
 
         let mut row = h_flex()
             .id(ElementId::Name(format!("task-{}", task.gid).into()))
+            .w_full()
             .h(px(40.))
-            .mx_2()
-            .px_2()
+            .px_3()
             .gap_2()
             .items_center()
             .rounded_md();
@@ -1904,7 +1993,98 @@ impl AppShell {
         row.into_any_element()
     }
 
+    fn render_inbox(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let border = cx.theme().border;
+        let muted = cx.theme().muted_foreground;
+        let count = self.notifications.len();
+
+        let header = h_flex()
+            .h(px(48.))
+            .px_4()
+            .gap_2()
+            .items_center()
+            .border_b_1()
+            .border_color(border)
+            .child(
+                Icon::new(IconName::Inbox)
+                    .w(px(16.))
+                    .h(px(16.))
+                    .text_color(muted),
+            )
+            .child(
+                Label::new("Inbox")
+                    .text_lg()
+                    .font_weight(FontWeight::SEMIBOLD),
+            )
+            .child(Label::new(format!("{count}")).text_xs().text_color(muted))
+            .child(div().flex_1())
+            .child(
+                Button::new("clear-inbox")
+                    .icon(IconName::Trash)
+                    .label("Clear")
+                    .compact()
+                    .on_click(cx.listener(|this, _, _, cx| this.clear_notifications(cx))),
+            );
+
+        if self.notifications.is_empty() {
+            return v_flex()
+                .size_full()
+                .child(header)
+                .child(empty_state(IconName::Inbox, "You are all caught up", cx))
+                .into_any_element();
+        }
+
+        let danger = cx.theme().danger;
+        let warning = cx.theme().warning;
+        let success = cx.theme().success;
+
+        let rows: Vec<AnyElement> = self
+            .notifications
+            .iter()
+            .enumerate()
+            .map(|(index, entry)| {
+                let color = match entry.level {
+                    ToastLevel::Info => muted,
+                    ToastLevel::Success => success,
+                    ToastLevel::Warning => warning,
+                    ToastLevel::Error => danger,
+                };
+                h_flex()
+                    .id(ElementId::Name(format!("notification-{index}").into()))
+                    .w_full()
+                    .px_4()
+                    .py_2()
+                    .gap_3()
+                    .items_center()
+                    .child(
+                        Icon::new(level_icon(entry.level))
+                            .w(px(15.))
+                            .h(px(15.))
+                            .text_color(color),
+                    )
+                    .child(
+                        Label::new(entry.message.clone())
+                            .text_sm()
+                            .flex_1()
+                            .truncate(),
+                    )
+                    .child(Label::new(entry.at.clone()).text_xs().text_color(muted))
+                    .into_any_element()
+            })
+            .collect();
+
+        v_flex()
+            .size_full()
+            .child(header)
+            .child(div().flex_1().overflow_y_scrollbar().py_2().children(rows))
+            .into_any_element()
+    }
+
     fn render_main(&mut self, layout: &Layout, cx: &mut Context<Self>) -> AnyElement {
+        if self.show_inbox {
+            return self.render_inbox(cx);
+        }
+
         let border = cx.theme().border;
 
         let header = h_flex()
@@ -2020,15 +2200,39 @@ impl Render for AppShell {
             .flex_1()
             .child(
                 div()
+                    .id(ElementId::Name("sidebar-pane".into()))
                     .w(layout.sidebar)
                     .flex_shrink_0()
                     .h_full()
                     .bg(sidebar_bg)
                     .border_r_1()
                     .border_color(border)
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| {
+                            if this.selected_task.is_some() {
+                                this.close_drawer(cx);
+                            }
+                        }),
+                    )
                     .child(sidebar),
             )
-            .child(div().flex_1().min_w(px(0.)).h_full().child(body))
+            .child(
+                div()
+                    .id(ElementId::Name("body-pane".into()))
+                    .flex_1()
+                    .min_w(px(0.))
+                    .h_full()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| {
+                            if this.selected_task.is_some() {
+                                this.close_drawer(cx);
+                            }
+                        }),
+                    )
+                    .child(body),
+            )
             .children(drawer);
 
         let mut root = v_flex()
@@ -2086,6 +2290,15 @@ impl Layout {
             column: px(column),
             compact,
         }
+    }
+}
+
+fn level_icon(level: ToastLevel) -> IconName {
+    match level {
+        ToastLevel::Info => IconName::Info,
+        ToastLevel::Success => IconName::CircleCheckBig,
+        ToastLevel::Warning => IconName::TriangleAlert,
+        ToastLevel::Error => IconName::CircleX,
     }
 }
 
