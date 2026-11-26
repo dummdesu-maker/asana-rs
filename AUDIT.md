@@ -1,229 +1,373 @@
 # asana-rs — full audit
 
-Snapshot at `513f8c0`, with the fix log appended afterwards. Requirement
-citations point at [SPEC4](SPEC4.md), which superseded the earlier drafts and
-moved the unfinished shell work to its deferred section. The first fix batch is
-recorded in [Fix log](#fix-log) at the end of this document; anything not fixed
-there is still open.
+Two passes over the same tree.
 
-Method: read every module end to end
-(`asana-api`, `asana-core`, `asana-app`, tests, scripts, CI), cross-checked the
-vendored OAS, and re-ran the gates.
+- **First pass** — snapshot at `513f8c0`, recorded below as [Fix log](#fix-log).
+  It found a P0, two P1s, twenty P2s and a list of spec gaps; two fix batches
+  closed most of them.
+- **Current pass** — re-read the whole tree at `fa0fe5b` and re-checked every
+  first-pass claim instead of trusting the log. Three P1 defects are still live,
+  three first-pass items are only half-fixed (temp-id re-key, no-op writes,
+  rollback columns), one was dropped from the log entirely (P2-10) and one fix
+  still has no test (the `syncing` leak). The documentation has drifted again.
 
-Verified green on this machine: `fmt`, `clippy -D warnings`, 43 tests
-(15 api, 12 cache, 6 engine, 6 UI, 4 search). OAS trim is byte-reproducible
-(`target/t1.yaml` == `target/t2.yaml`), and the write-method map matches the OAS.
+Requirement citations now point at [SPEC4](SPEC4.md), which superseded the
+earlier drafts and moved the unfinished shell work into its deferred section.
 
-Severity: **P0** data/UX corruption on the happy path · **P1** visible defect on a
-normal interaction · **P2** latent bug, perf or maintainability · **P3** polish/docs.
+Method: every module read end to end (`asana-api`, `asana-core`, `asana-app`,
+tests, scripts, CI), cross-checked against the vendored OAS, gates re-run, and
+three suspected defects reproduced with throwaway tests rather than asserted
+from reading.
+
+Severity: **P0** data/UX corruption on the happy path · **P1** visible defect on
+a normal interaction · **P2** latent bug, perf or maintainability · **P3**
+polish/docs.
 
 ---
 
-## P0 — every task write drops its section
+## 1. Verified state
 
-`Db::task_item` hard-codes the section to SQL `NULL`:
+| Check | Command | Result |
+|---|---|---|
+| Format | `cargo fmt --check` | clean |
+| Lints | `cargo clippy --workspace --all-targets -- -D warnings` | clean |
+| Tests | `cargo test --workspace` | 55 passed, 0 failed (16 transport, 15 cache/optimistic/sync, 9 engine, 11 shell, 4 ranking) |
+| Build | `cargo build -p asana-app` | clean |
+| CLI | `asana-rs --print-db-path` | resolves the cache path |
+| Docs (Markdown) | no link to a deleted spec except SPEC4 §8's changelog | clean |
+| Docs (source comments) | 18 citations of the deleted SPEC3 in 13 files | see §7 |
 
-- `crates/asana-core/src/db.rs:823-856` — `SELECT ... NULL, 0, ...` builds
-  `TaskListItem { section_gid: None, position: 0 }`.
-- `crates/asana-core/src/engine.rs:674-678` — `emit_task_updated` builds every
-  `TaskUpdated` from exactly that row.
-- `crates/asana-app/src/app.rs:370-377` — `replace_task` overwrites the list row
-  with it and calls `rebuild_rows`.
-- `crates/asana-app/src/app.rs:379-410` — a row with `section_gid: None` renders
-  in the trailing "no section" bucket / board column.
+The tree is otherwise unmodified: both probe test files were deleted after they
+proved the P1s below.
 
-Impact: **any** optimistic write (completion toggle, title, notes, assignee, due,
-and every rollback) makes the task jump out of its section until the next
-`ViewTasksLoaded`. `MoveTaskToSection` is the worst case: `settle` fires
-`emit_task_updated` right after a successful move, so the card visibly snaps back
-to "No section", which is indistinguishable from the move being rejected. This is
-the mechanism behind the "moved it, it came back" report, on top of the fixed
-`PATCH`/404 bug.
+---
 
-Fix: give `task_item` a container hint (`Option<&str>`) and
-`COALESCE((SELECT section_gid FROM task_memberships WHERE ...), NULL)`; pass the
-engine's current container from `emit_task_updated`. `TaskCreated`
-(`engine.rs:886`) uses the same helper and therefore also loses the section that
-`insert_temp_task` just wrote (`db.rs:1097-1110`).
+## 2. P1 — three live defects
 
-## P1 — the detail drawer never receives an authoritative update
+Each was reproduced, not inferred. The reproduction shows the observed value.
 
-`CoreEvent::TaskUpdated` carries `detail: Option<TaskDetail>`, but the engine
-always sends `None` (`engine.rs:676`). The app's branch that would refresh the
-drawer (`app.rs:308-315`) is therefore dead code.
+### P1-1 — A task that is not in the container gets appended to the list
 
-Consequences: after `Save` on the title (`app.rs:619-637`) the drawer re-renders
-from the stale `TaskDetail` and shows the **old** title; same for notes, the
-completion checkbox (`app.rs:865-876`) and the due label. Only reopening the task
-(`SelectTask`) shows the truth.
+`emit_task_updated` (`engine.rs:721-736`) re-emits **any** cached task through
+`Db::task_item`, which returns a row even when the task has no membership in the
+watched container — the join is a `LEFT JOIN` and `section_gid` simply comes back
+`NULL` (`db.rs:866-910`, confirmed by probe: a subtask with no membership yields
+`Some(TaskListItem { section_gid: None, .. })`).
 
-Fix (either): (a) `settle`/`fail_mutation` attach
-`self.db.task_detail(gid, container)` when `gid` equals the task the engine last
-served to `SelectTask` — the engine needs one `selected_task: Option<String>`
-field for that; or (b) on `TaskUpdated` for `selected_task`, the UI re-sends
-`SelectTask` (extra round-trip, still correct).
+The shell then appends it because `replace_task` treats "not found" as "new row",
+as long as a container is selected (`app.rs:505-512`):
 
-## P1 — a failed section fetch leaves the UI "Syncing…" forever
+~~~rust
+} else if self.active_container.is_some() {
+    self.tasks.push(task);
+}
+~~~
 
-`crates/asana-core/src/engine.rs:1099-1109`: when `client.sections()` fails the
-function `return`s **before** the closing
-`SyncStateChanged { syncing: false }` at `engine.rs:1143-1147`. The UI renders the
-sidebar footer from `self.syncing` (`app.rs:1091-1095`), so it stays "Syncing..."
-until some later successful refresh. Every other failure path in that function
-reaches the tail.
+`rebuild_rows` puts anything with `section_gid: None` into the trailing "no
+section" group (`app.rs:551-553`), so the row is visible.
 
-Fix: set `let mut result` instead of early `return`, or wrap the body so the
-`SyncStateChanged { syncing: false }` is unconditional.
+Two normal interactions trigger it:
 
-## P2 — latent bugs
+1. **Toggling (or editing) a subtask in the drawer.** The subtask checkbox sends
+   `ToggleTaskComplete` for the subtask gid (`app.rs:1282-1315`), the write
+   settles, `emit_task_updated` fires for a gid the project list never had, and
+   the subtask appears as a project row.
+2. **Creating a subtask.** `TaskCreated` appends unconditionally
+   (`app.rs:422-426`) and the follow-up `TaskUpdated` keeps it there.
+
+Reproduction (shell driven directly, one project row in place, then a
+`TaskUpdated` for a non-member):
+
+~~~text
+list after a subtask update = ["Real task", "A subtask"]
+~~~
+
+The row disappears on the next `ViewTasksLoaded` (refresh or poll), so it reads
+as a ghost that then vanishes.
+
+Fix: `replace_task` must only replace an existing row; creation has its own
+event, and cross-container moves are deferred anyway. For belt and braces,
+`emit_task_updated` can skip gids that have no membership in
+`self.container`. Regression test: a `TaskUpdated` for an unlisted gid must not
+change the list.
+
+### P1-2 — A posted comment appears twice until the drawer is reopened
+
+`add_comment` emits `StoryAdded` twice: once for the optimistic temp story
+(`engine.rs:1109-1117`) and once for the server story (`engine.rs:1138-1146`).
+Between them it emits `TempIdReplaced`.
+
+The shell handles `StoryAdded` by appending (`app.rs:485-491`), but
+`TempIdReplaced` re-keys only `tasks`, `subtasks`, `search_index`,
+`selected_task` and `detail` (`app.rs:427-455`) — **not** `stories`. So the temp
+entry stays in the feed and the server entry is appended next to it.
+
+Reproduction (event sequence `TaskDetailLoaded` → `StoryAdded(temp)` →
+`TempIdReplaced` → `StoryAdded(real)`):
+
+~~~text
+comment feed after posting = ["temp:1:hello", "st1:hello"]
+~~~
+
+Only reopening the task (a fresh `TaskDetailLoaded`) repairs the feed.
+
+Fix: re-key `stories` in `TempIdReplaced` (replace the temp gid in place), or
+drop the redundant second `StoryAdded`. Regression test: the feed length after a
+full post sequence must be one.
+
+### P1-3 — A rolled-back notes edit keeps the rejected text when the task had none
+
+`apply_inverse` restores the three notes columns with `COALESCE`, so a **null**
+snapshot value never wins (`db.rs:1218-1222`):
+
+~~~sql
+notes = COALESCE(?8, notes),
+html_notes = COALESCE(?9, html_notes),
+notes_md = COALESCE(?10, notes_md),
+~~~
+
+`fail_mutation` (`engine.rs:775-795`) calls this on every rejected write, so a
+task that had no description and whose description edit was rejected keeps the
+rejected description — permanently, until some later refresh supplies a server
+value.
+
+Reproduction (task with `notes IS NULL`, optimistic write, inverse with all
+notes `None`):
+
+~~~text
+rollback notes column = (Some("rejected text"), None), detail.notes_md = "rejected text"
+~~~
+
+This is the second-pass residue of first-pass P2-11: the fix threaded the columns
+through, and the existing test only covers a non-null original, so the null case
+survived. Fix: assign directly instead of `COALESCE`; `InverseOp::RestoreTask`
+already carries `Option` for all three. Regression test: roll back to
+`(None, None, None)` and assert all three columns are null/empty.
+
+---
+
+## 3. P2 — latent bugs, perf and maintainability
 
 | # | Where | Defect |
 |---|-------|--------|
-| 1 | `asana-api/src/client.rs:498-503` | `next_page.path` **already contains** `limit` and `offset` (OAS: *"a relative path containing the query parameters to fetch for next_page"*, example `/tasks/12345/attachments?limit=2&offset=...`). The code appends `&offset=...` again, sending the parameter twice. Same value today, so Asana tolerates it, but it is spec-invalid and will break on a stricter server or proxy. Fix: use `path` verbatim when present, else build from `offset`. |
-| 2 | `asana-app/src/app.rs:338-341` | `TaskDetailLoaded` is accepted when `selected_task.is_none()`, so closing the drawer while a detail request is in flight **reopens it** on arrival. SPEC4 §4.3 says drop when `requested_gid != selected_task_gid`. |
-| 3 | `asana-app/src/app.rs:1416-1430` | The root is `div().flex()` (a row) whose children include `status`, so the status strip renders as a **vertical column right of the drawer**, not below the panes. Needs an outer `v_flex`: row(sidebar, body, drawer) + status. |
-| 4 | `asana-app/src/app.rs:359-366` | `self.status` is set on every toast and never cleared → the strip shows the last message forever (and duplicates every toast already shown as a notification). |
-| 5 | `asana-core/src/sync.rs:82-92` | `story` events are dropped: only `task` and `section` resource types are triaged. SPEC4 §4.5 lists `story` explicitly ("a project subscription bubbles up task, subtask and story events"). New comments from other users never appear until the drawer is reopened. Fix: on a `story` event, refetch that task's stories (event `parent.gid`). |
-| 6 | `asana-app/src/app.rs:267-280` | `search_index` is only filled by `SnapshotLoaded`; `TaskCreated`/`TaskUpdated`/`TaskDeleted`/`TempIdReplaced` do not maintain it, though SPEC4 §4.3 requires incremental maintenance. The palette goes stale until a refresh. |
-| 7 | `asana-app/src/app.rs:320-327` | `TempIdReplaced` re-keys `self.tasks` only — not `selected_task`, `detail`, `subtasks` or `search_index` (SPEC4 §4.3: "re-keys its selection, drawer, and search index"). A drawer opened on a temp gid keeps a dead id. |
-| 8 | `asana-app/src/app.rs:927-942`, `db.rs:918-937` | The "Comments" feed renders **every** story, including system stories (`assigned`, `marked complete`), which have no `text_md` → author name with an empty body. Filter to `resource_subtype == "comment"` (or render system stories as one-line activity). |
-| 9 | `asana-app/src/app.rs:619-667` | `save_title` / `save_notes` send an update even when the value is unchanged → pointless PUT, echo churn, extra polls. Compare against `detail` first. |
-| 10 | `asana-core/src/engine.rs:371`, `:412`, `:417-420` | No-op leftovers: `let _ = pat;`, `workspaces.clear();` (and the `mut`), and `if let Some(container) = self.container.clone() { ...; let _ = container; }`. `if self.container.is_some()` says what is meant. |
-| 11 | `asana-core/src/db.rs:1164-1196` | `InverseOp::RestoreTask` restores `notes_md` but not `notes`/`html_notes`, so a rolled-back description leaves `tasks.notes` holding the rejected text; the two columns silently diverge. (Display is right — `notes_md` is what renders.) |
-| 12 | `asana-api/src/client.rs:352-366` + `engine.rs:910-914` | Subtask creation (`POST /tasks/{parent}/subtasks`) includes the workspace project in `projects`. Asana documents subtask creation without a project membership; this is untested against the live API and may 400. Worth a live check before trusting inline subtasks. |
-| 13 | `asana-app/src/app.rs:721-736` | `palette_results` clones **every** task name into a fresh `Vec<String>` on every render/keystroke (10k allocations for the bench fixture). Rank over borrowed `&str` instead; SPEC4 §5.2 accepts the local scorer. |
-| 14 | `asana-app/src/app.rs:379-410` | `rebuild_rows` clones every task into `Row` plus a fresh `row_sizes` on every core event. Acceptable at 836 rows, O(n) churn at 10k. |
-| 15 | `asana-core/src/engine.rs:1378-1386` | The core loop `await`s each command, so a write **blocks** command handling **and** the poll ticker for up to the 30 s request timeout. SPEC4 §4.4 documents this serialization but keeps parallel per-task dispatch as a hardening goal; today `OptimisticQueue` is effectively a pending flag. |
-| 16 | `asana-core/src/engine.rs:266-271` | On refocus it polls unconditionally; SPEC4 §4.5 says poll on refocus only "if at least 60 s elapsed". Extra `/events` call per focus change. |
-| 17 | `asana-core/src/sync.rs:124` | Poll interval has no ±10 % jitter (SPEC4 §4.5). |
-| 18 | `asana-core/src/db.rs:159-165` | `CREATE INDEX idx_tasks_sync_pending ON tasks(sync_pending) WHERE sync_pending = 1` (SPEC4 §4.1) is missing. `pending_tasks()` is a full scan — fine at 10k, but the schema does not match the spec. |
-| 19 | `asana-core/src/engine.rs:240` | `last_workspace_gid` is only written by `SelectWorkspace`, which the app never sends → workspace selection never persists (and there is no workspace switcher; see gaps). |
-| 20 | `asana-core/src/engine.rs:507-508` | `self.view_id = self.view_id.max(view_id)`: a stale `SelectProject` would still switch the container but be stamped with the *newer* id, so the UI would accept data for the wrong container. Assign `view_id` and reject older ids instead. |
+| 1 | `app.rs:935-968` | **Composers never clear after submit.** `add_subtask` and `send_comment` send the command and `notify`, but the `InputState` keeps its text (`set_value` is only ever used to seed the title/notes editors). Pressing Add or Send twice posts the same content twice; with P1-2 that is four visible comments. |
+| 2 | `app.rs:145-149` | **No Enter/submit handling anywhere.** The shell binds only `ctrl-k`, `cmd-k` and `escape`; no `InputState` is subscribed to, so `InputEvent::PressEnter` is never seen. The PAT gate cannot be submitted with Enter, the subtask/comment composers cannot either, and the palette — which Cmd/Ctrl+K opens — has no arrow-key selection, so it cannot be driven without the mouse. |
+| 3 | `app.rs:1343-1371` | **The drawer ignores `due_at`.** The due row renders `detail.due_on` only, so a task with a due *time* shows "No due date" while its list row shows the date (`due_text` at `app.rs:2672-2678` falls back to `due_at`). Same field, two answers. Fix now that `DueUpdate::DateTime` exists, or make both read one helper. |
+| 4 | `app.rs:918-933` | **`save_notes` always PUTs.** The title editor compares against `detail` first (`app.rs:885-893`); the notes editor has no equivalent, so saving an unchanged description costs a write, an echo stamp and a poll of churn. First-pass P2-9 was only half-closed. |
+| 5 | `app.rs:516-534` | **A view load erases the palette's project label.** `search_entry(list_row)` hard-codes `project_name: None`, and `merge_search_entry` replaces the whole entry, so the `project_name` that `Db::search_entries` supplied is overwritten on every `ViewTasksLoaded`. Palette rows lose their project subtitle until the next snapshot. |
+| 6 | `engine.rs:1327-1334` | **An empty poll never advances the sync clock.** The early return emits `SyncStateChanged` but leaves `last_synced_at` at the previous *refresh*, so `poll_is_due` (`engine.rs:186-194`) stays true and every window refocus costs another `/events` round-trip — the opposite of SPEC4 §4.5. The existing refocus test passes only because it refocuses right after a refresh. |
+| 7 | `engine.rs:158-162` | **Event drops are silent.** `emit` uses `try_send` on a 1024-slot channel and logs at `debug`. A dropped `SnapshotLoaded` or `AuthSucceeded` leaves a blank pane or a stuck gate, and no error surfaces. Retry or use a blocking/queued send for the terminal events. |
+| 8 | `client.rs:349-398` | **Creation payloads do not match the OAS invariant.** `memberships` is emitted when `section` is set, but `TaskCreateRequest` in the vendored document declares only `followers`, `projects`, `tags`, `workspace` on top of `TaskRequestBase` — `memberships` is not a create field. When `projects` is empty and `section` is set, the body carries `"project": ""`. Unreachable from the shell today (the section is always `None`), so latent. |
+| 9 | `client.rs:352-357`, `engine.rs:983-996` | **Subtasks are created with a project.** Confirmed wire body for "Add a subtask" in project `p1`: `{"data":{"name":"A subtask","projects":["p1"],"workspace":"w1"}}`. `projects` is a declared create field, so it is not a schema error, but a subtask that lands in the project list is not what the button offers — and it compounds P1-1. Needs a live check (first-pass P2-12, still open) before the inline-subtask flow can be trusted. |
+| 10 | `db.rs:536-585` | **A container refresh is half-atomic.** Memberships are replaced inside a transaction, then every task row is written outside it one call at a time. A failure mid-loop commits memberships that point at rows that were never written; `task_list`'s inner join then silently hides them. |
+| 11 | `db.rs:597-607` | **`delete_task` is not transactional.** Three statements (memberships, stories, task); a failure between them leaves orphans that `delete_task` is the only cleanup for. |
+| 12 | `engine.rs:360-371` | **Restored container type is a guess.** `active_container_gid` is classified as a project only if it appears in the cached project list of the workspace resolved *just above*. On a first run after switching workspace the cache is empty, so a project id is restored as a user task list and the first refresh calls `/user_task_lists/{project_gid}/tasks`. Persist the kind with the gid. |
+| 13 | `engine.rs:1052-1056` | **A section move inside My Tasks always fails.** The optimistic membership write and the queue entry happen before the `ContainerKind` check, so the failure path has to roll both back. The shell hides the picker there, but the command is accepted and then rejected. Reject before mutating. |
+| 14 | `engine.rs:388`, `:419-429`, `:434-437` | **First-pass P2-10 is still present and was dropped from the log.** `let _ = pat;` after a match that only checks emptiness; `mut workspaces` exists solely for `workspaces.clear();`; `if let Some(container) = self.container.clone() { ...; let _ = container; }` should be `if self.container.is_some()`. |
+| 15 | `engine.rs:1378-1386` | The sequential command loop is unchanged: a write blocks command handling and the poll ticker for up to the 30 s request timeout. Documented in SPEC4 §4.4 and kept as hardening, not a gate. |
 
-## P3 — spec mismatches, gaps and dead code
+---
 
-### Requirements deferred or not implemented (SPEC4 section 7)
+## 4. First-pass items re-checked
 
-| SPEC4 | Requirement | Status |
-|-------|-------------|---------|
-| §5.1 | Window title "Asana", 1280x800, min 900x600, icon | `main.rs:46` uses `WindowOptions::default()` — no title, no size, no minimum |
-| §5.1 | Graceful shutdown: send `Shutdown`, `wal_checkpoint(TRUNCATE)` | No close hook; `CoreCommand::Shutdown` is never sent, so `engine.rs:1388` is unreachable |
-| §5.1 | `--bench-startup` skips network sync | `Init` still runs; the bench just waits for the first non-empty list |
-| §5.2 | Sidebar workspace `Select` | Workspace is a static `Label` (`app.rs:1055-1078`); `CoreCommand::SelectWorkspace` has no caller |
-| §5.2 | Header "+ Add Task" | Missing entirely; creation is subtask-only |
-| §5.2 | `N` quick-add | Missing |
-| §5.2 | `Resizable` drawer | Fixed `w(px(380))` (`app.rs:946`) |
-| §5.2 | Due-**time** path for `due_at` | Only `due_on` via `DatePicker`; `DueUpdate::DateTime` is never constructed, and `render_drawer` ignores `detail.due_at` (a `due_at` task shows "No due date") |
-| §5.2 | List row: red overdue badge, assignee pill, subtask count | `overdue`, `num_subtasks` and `modified_at` are computed and sent but never rendered (`app.rs:1149-1158`) |
-| §5.2 | Palette via `component::command` with quick actions | Plain `Input` + divs; no New Task / Sync Now / Toggle view actions |
-| §5.2 | `SyncStateChanged.progress` as pages land | Always `None` (`engine.rs:1091-1095`, `1143-1147`) |
-| §3.1 | Generated types in `src/generated/` | Directory does not exist; models are hand-written (documented deviation, but the spec still says generated) |
-| §2.2 | `nucleo-matcher` in `asana-app` | Not a dependency; custom scorer in `search.rs` (documented in code, absent from README) |
-| §4.4 | On `Init`, restore from `raw_json` **and re-fetch those GIDs** | `recover_pending` (`engine.rs:1311-1322`) restores but never refetches |
-| §4.1 | `app_settings` key `last_container_gid` | Code and fixture use `active_container_gid` |
-| §3.6 | `move_task_to_section(task, container, target_project, target_section)` | Extra `ContainerKind` parameter; and the `addProject` branch is unreachable from the app because the engine always passes the current project as the target (`engine.rs:977-1006`) |
-| §6 M5 | CI runs `cargo build --release -p asana-app` | No release job (`ci.yml`) |
+Not everything in the fix log still holds. Re-verified one by one:
 
-### Dead code
+| Item | Status |
+|---|---|
+| P0 section drop (`task_item` hint) | **Fixed**, covered by `task_item_resolves_the_section_of_the_requested_container`. |
+| P1 drawer truth (`TaskUpdated.detail`) | **Fixed** via `selected_task`. |
+| P1 `syncing` leak | **Fixed in code, untested.** `refresh_container` folds a sections failure into one result. No test asserts `SyncStateChanged { syncing: false }` after a failing `/sections`, so the fix log's "with a regression test where the bug was behavioural" does not hold for this line. |
+| P2-1 pagination verbatim | **Fixed**, one test. |
+| P2-2 zombie drawer | **Fixed**, one test. |
+| P2-3/4 status strip | **Fixed**; footer renders only warning/error and clears on a non-cache load. |
+| P2-5 story events | **Fixed**, one test. |
+| P2-6 palette index | **Fixed**, but see §3 #5 (project label lost). |
+| P2-7 temp-id re-key | **Half-fixed.** Tasks, subtasks, palette, selection and detail are re-keyed; `stories` are not — that is P1-2. |
+| P2-8 comment filter | **Fixed** in `Db::stories`. |
+| P2-9 no-op writes | **Half-fixed.** Title only; notes still always write (§3 #4). |
+| P2-10 no-op leftovers | **Not fixed and not logged as open.** See §3 #14. |
+| P2-11 rollback columns | **Half-fixed.** Non-null originals restore; null originals do not (P1-3). |
+| P2-12 subtask project membership | **Still open**, now with the exact body recorded (§3 #9). |
+| P2-13..20 | **Fixed**, tests where behavioural. |
+| P3 window/drawer/lifecycle rows | **Stale list.** The redesign closed the overdue badge, assignee pill and subtask count; SPEC4 now documents the remaining gaps as deferred rather than mismatched. |
+| Dead-code sweep | **Mostly done**, but the `pending_mutations` table is still created and still listed by SPEC4 §4.1 as "optional and currently unused" — dead schema rather than dead code. |
+| `PATCH`→`PUT` mock | **Fixed**; the rollback test exercises the real 400 mapping again. |
+| "Unread payload fields" table | **Partly stale**: `SearchTaskEntry.project_name/completed` are rendered by the palette, and `TaskListItem.overdue/num_subtasks` are rendered by the row and card. The genuinely unused set is in §5. |
 
-Nothing reachable-from-tests is flagged by `clippy`, so this list is `pub` surface
-with no consumer:
+---
 
-| Item | Location |
-|------|----------|
-| `ApiError::is_retryable` | `error.rs:76-82` (unused; also counts `Asana{..}` as retryable, which is wrong for 4xx) |
-| `AuthError::Encoding` | `auth.rs:54-55` |
-| `asana_core::VERSION` | `lib.rs:63` |
-| `timeutil::is_overdue` | `timeutil.rs:41-49` (production code uses `is_overdue_at`) |
-| `Db::record_pending_mutation` / `clear_pending_mutation` and the whole `pending_mutations` table | `db.rs:1013-1032`, `db.rs:153-158` — never written, never read; crash recovery is `raw_json`-only |
-| `CoreCommand::SelectWorkspace` | `protocol.rs:147-149` — no caller |
-| `CoreEvent::TaskUpdated.detail` | `protocol.rs:242-245` — always `None` |
-| `CoreEvent::SyncStateChanged.progress` | `protocol.rs:267` — always `None` |
-| `DueUpdate::DateTime` → `DueField::DateTime` | `protocol.rs:20`, `client.rs:59-61,72-75` — unreachable, so a due time can never be set |
-| `OptimisticQueue::is_busy`/`len`/`is_empty` | `optimistic.rs:114-131` — tests only |
-| `EchoRegistry::len`/`is_empty` | `optimistic.rs:182-190` — tests only |
-| Unread payload fields | `SearchTaskEntry.project_name/completed`, `TaskListItem.overdue/modified_at/num_subtasks/position/sync_pending`, `TaskDetail.overdue/projects/parent_gid/sync_pending`, `StoryItem.sync_pending/created_at`; `Event.gid/user/created_at/change`, `NextPage.uri` |
-| `specs/asana_oas.trimmed.yaml` | 516 KB gitignored leftover in the working tree (CI regenerates it) |
-| `bench/check_fixture.py`, `bench/check_methods.py` | Ad-hoc scripts outside `scripts/`, untracked and undocumented |
+## 5. Dead surface and bloat
 
-## Test and CI gaps
+### Duplicated and redundant code
 
-- **`crates/asana-core/tests/engine.rs:171` mocks `PATCH`**, but the client now sends
-  `PUT`. `failed_toggle_rolls_back_and_reports_a_toast` still passes because
-  wiremock answers 404 for the unmatched route — so the test no longer covers the
-  intended `400 -> InvalidRequest` mapping, and would not catch a method
-  regression. Change the matcher to `PUT`.
-- No test covers `task_item` preserving `section_gid` (the P0 above).
-- No test covers `next_page.path` that already carries `offset` (P2-1).
-- No test asserts `syncing` returns to `false` when sections fail (P1).
-- No UI test covers the drawer-reopen path (P2-2).
-- **No git remote is configured** (`git remote -v` is empty), so the CI matrix has
-  never executed. The Linux job in particular (GPUI link + `#[gpui_kit::test]`
-  under headless `TestAppContext`) is unverified.
+| Item | Location | Note |
+|---|---|---|
+| The 19-column task INSERT exists twice | `db.rs:390-426` (`write_task_row`) and `db.rs:440-476` (`upsert_task`) | ~36 duplicated lines. `upsert_task` could call a `fn write_task_row_on(conn: &Connection, task: &Task)`; a `Transaction` derefs to `Connection`, so the helper works inside the transaction. |
+| `SAVEPOINT upsert_task` inside an existing transaction | `db.rs:433`, `:521-532` | The outer `Transaction` already rolls back on drop, so the savepoint, the rollback-to and the commit-on-error are 15 lines of ceremony that a plain `?` would replace. |
+| `pending_mutations` table | `db.rs:156-161`, `scripts/gen_fixture.py:39` | Created by both the migration and the fixture, never written, never read. Drop it or use it. |
+| `asana-app` depends on `async-channel` | `crates/asana-app/Cargo.toml:9` | No reference in `src/`; only `tests/ui.rs` uses it. Belongs in `[dev-dependencies]`. |
+| `gpui-kit` listed twice | `crates/asana-app/Cargo.toml:11,18` | Intentional (the dev entry adds `test-support`) but worth a comment so it is not "tidied away". |
+| Two `// ---- writes` banners | `client.rs:310,346` | Copy-paste leftover. |
+| `app.rs` is one 2,769-line file | `crates/asana-app/src/app.rs` | State, command handlers, and ~1,200 lines of rendering in one `impl`. Splitting list/board/drawer/inbox/palette into sibling modules would not change behaviour and would shrink every review. |
 
-## Documentation drift (`README.md`)
+### Unused protocol payload
 
-| Line | Says | Truth |
-|------|------|-------|
-| 78 | "31 tests total (14 transport, 12 cache/optimistic/sync, 5 engine)" | 43 tests (15, 12, 6, + 6 UI + 4 search) |
-| 91 | "Still open for M3: VirtualList, UI tests, bench" | All three landed |
-| 129 | "Still open for M4: DatePicker, assignee/section Select, Cmd/Ctrl+K" | All three landed |
-| 183 | "Move to section row of section buttons" | It is a `Select` dropdown |
-| 116 | Broken backtick before "18 ms" | Markdown typo |
-| 190 | Test named `updating_a_task_uses_put` | `updating_a_task_uses_put_and_only_sends_changed_fields` |
+Computed by core, shipped to the shell, never read there:
+
+| Field | Note |
+|---|---|
+| `TaskListItem.position` | SQL ordering only. |
+| `TaskDetail.parent_gid`, `.projects`, `.modified_at`, `.sync_pending` | The drawer shows none of them; `projects` is the interesting omission (the drawer cannot say which project a task is in). |
+| `StoryItem.created_at`, `.sync_pending` | The feed renders no timestamp. |
+| `Event.gid`, `.user`, `.created_at`, `.change` | Only `action`, `resource`, `parent` are triaged. |
+| `NextPage.uri` | `path` is preferred. |
+| `OptimisticQueue::is_busy`/`is_empty` | Tests only; the queue is a bookkeeping device (SPEC4 §4.4). |
+| `CoreEvent::SyncStateChanged.progress` | Reserved, always `None`. |
+| `DueUpdate::DateTime` → `DueField::DateTime` | Unreachable from the shell; kept on purpose for the deferred due-time UI. |
+
+`SelectWorkspace` is still callerless, and SPEC4 §4.3/§7 now says so.
+
+### Working-tree leftovers (gitignored, not in the repository)
+
+`specs/asana_oas.trimmed.yaml` (516 KB), `bench/check_fixture.py`,
+`bench/check_methods.py`, `asana_cache.db`, `benchscratch.db*`. `/bench` and
+`specs/*.trimmed.yaml` are ignored, so none of this reaches a clone — but the
+`check_*` scripts have been replaced by the CI trim verification and can go.
+
+---
+
+## 6. Test gaps
+
+Closed since the first pass: `task_item` section resolution, `next_page.path`
+verbatim, late detail response, stale project selection, jitter, migration v2,
+rollback of a non-null notes edit, refocus interval, story-event refresh,
+`PUT` rollback.
+
+Still uncovered, ordered by how likely each is to hide a regression:
+
+- **No engine test creates a task at all.** `CreateTask`, `TempIdReplaced` and
+  the temp-row lifecycle are only exercised through the UI by hand. P1-1's second
+  trigger and §3 #9's wire body both live here.
+- **No test asserts the fix for the first-pass `syncing` leak** (§4).
+- **No test posts a comment** end to end, which is why P1-2 survived two batches.
+- **No test rolls back to null notes**, which is why P1-3 survived the P2-11 fix.
+- No test for `move_task` success, failure or the rollback of the membership row.
+- No UI test for `TaskUpdated` arriving for an unlisted gid (P1-1), temp-id
+  re-keying, or a drawer refresh carrying a new detail.
+- `palette_opens_and_closes` never opens the palette — it calls `open_palette`
+  nowhere — so it only checks the default state. Rename or make it real.
+- `a_stale_sync_token_forces_a_full_recrawl` asserts `event_calls >= 1`, which
+  cannot fail once bootstrap has run.
+- `toasts_and_mode_changes_are_applied` never asserts the mode changed.
+- Transport: no `create_task`, `stories`, `subtasks` or `user_task_list` case,
+  no 404 mapping case, no GET 5xx retry case, no timeout/connect case.
+- Spec-listed hardening still absent: paused-clock 429 (`tokio::time::pause`), an
+  API-level expired-token 412, kill-mid-mutation recovery, engine-level echo
+  suppression, temp-to-real gid event.
+
+**CI has never run** — there is no git remote — so the Linux job (GPUI link plus
+`#[gpui_kit::test]` under a headless `TestAppContext`) and the OAS trim are
+unverified on a real runner, and the SPEC4 Milestone 5 release build still does
+not exist.
+
+---
+
+## 7. Documentation drift
+
+Fixed in this pass:
+
+| Where | Was | Now |
+|---|---|---|
+| This file, §4 | claimed P2-9..11 and the `syncing` fix were complete | lists the half-fixes and the dropped P2-10 |
+| This file, dead-code table | listed fields the UI actually renders | narrowed to the genuinely unused set (§5) |
+| This file, "verified green" line | stale 43-test snapshot presented as current | §1 states the current 55-test run |
+
+Still wrong, and cheap to fix:
+
+| Where | Defect |
+|---|---|
+| 13 source files, 18 citations | Comments and module docs still cite **SPEC3**, a file deleted in `fa0fe5b`: `asana-api/src/lib.rs:3`, `asana-api/tests/client.rs:1`, `asana-core/src/lib.rs:5`, `db.rs:1,174`, `sync.rs:3,149`, `optimistic.rs:2`, `engine.rs:283,1463`, `asana-core/tests/cache.rs:2`, `asana-core/tests/engine.rs:2`, `asana-app/src/lib.rs:1`, `main.rs:1,41`, `app.rs:515,993`, `asana-app/tests/ui.rs:1`. The section numbers still exist in SPEC4, so only the name is wrong. |
+| `README.md:38` | The `--db-path` flag row closes its code span one character early, so `<file>` renders as `<file` outside the span. |
+| `README.md:41` | Same defect in the `ASANA_DEBUG_OPEN_TASK` row. |
+| `Cargo.toml:12` | "Pinned exactly (see SPEC3 section 1.2). The UI crates are wired in Milestone 3." — stale file and stale tense. |
+| `rust-toolchain.toml:3` | "recorded in README.md (see 'Toolchain')" — the README has no such section. |
+| `SPEC4.md:45` | Same defect in the benchmark procedure: the file argument is outside the code span. |
+| `SPEC4.md:187` | "up to 3 attempts" while the client sends initial + 3 retries (the transport test asserts 4 requests). Say "three retries". |
 
 ---
 
 ## Fix log
 
-### Batch 1 — correctness and dead code
-
-Each item below is fixed, with a regression test where the bug was behavioural.
+### Batch 1 — correctness and dead code (snapshot `513f8c0`)
 
 | Audit item | Fix |
 |------------|-----|
-| P0 section drop | `Db::task_item(gid, container_hint)` left-joins the membership, so `TaskUpdated` keeps `section_gid`/`position`. New test `task_item_resolves_the_section_of_the_requested_container` covers a multi-homed task, an unknown container and the no-hint case. |
+| P0 section drop | `Db::task_item(gid, container_hint)` left-joins the membership, so `TaskUpdated` keeps `section_gid`/`position`. Test `task_item_resolves_the_section_of_the_requested_container` covers a multi-homed task, an unknown container and the no-hint case. |
 | P1 syncing leak | `refresh_container` folds a sections failure into the single result, so `SyncStateChanged { syncing: false }` is always emitted. |
-| P1 stale drawer | The engine records `selected_task`; `emit_task_updated` attaches a fresh `TaskDetail` for it, so title/notes/assignee saves update the drawer instead of leaving pre-mutation text. |
-| P2-1 pagination | `next_page.path` is used verbatim; a path that lacks `offset=` is repaired once instead of being trusted blindly. New test `uses_the_next_page_path_verbatim` asserts one `offset` and one `limit` parameter. |
-| P2-2 zombie drawer | `pending_detail` records the requested gid; a response for anything else is dropped, so closing the drawer first cannot reopen it. New test `a_late_detail_response_does_not_reopen_a_closed_drawer`. |
-| P2-3 status layout | The panes are a row inside a `v_flex`; the footer is a sibling below them, not a fourth column. |
-| P2-4 stale status | Only warning/error text lingers in the footer and a successful refresh clears it; info/success live in notifications. |
-| P2-5 story events | `classify` maps story events onto their task, and `poll_once` refetches that feed and re-emits `TaskDetailLoaded`. New test `a_story_event_refreshes_the_open_comment_feed`. |
-| P2-6 palette index | `TaskCreated`/`TaskUpdated`/`TaskDeleted`/`TempIdReplaced` and every `ViewTasksLoaded` maintain `search_index` incrementally. |
-| P2-7 temp id | `TempIdReplaced` re-keys the selection, drawer, subtasks and palette index. |
-| P2-8 comment feed | `Db::stories` keeps only `''`/`comment`/`comment_added`, so system activity no longer renders as an empty comment. |
-| P2-9 no-op writes | Saving an unchanged title closes the editor without a PUT. |
+| P1 stale drawer | The engine records `selected_task`; `emit_task_updated` attaches a fresh `TaskDetail` for it. |
+| P2-1 pagination | `next_page.path` is used verbatim; a path lacking `offset=` is repaired once. Test `uses_the_next_page_path_verbatim`. |
+| P2-2 zombie drawer | `pending_detail` records the requested gid; a response for anything else is dropped. Test `a_late_detail_response_does_not_reopen_a_closed_drawer`. |
+| P2-3 status layout | The panes are a row inside a `v_flex`; the footer is a sibling below them. |
+| P2-4 stale status | Only warning/error text lingers in the footer; a successful refresh clears it. |
+| P2-5 story events | `classify` maps story events onto their task, and `poll_once` refetches that feed. Test `a_story_event_refreshes_the_open_comment_feed`. |
+| P2-6 palette index | Every task event and every `ViewTasksLoaded` maintains `search_index` incrementally. |
+| P2-7 temp id | `TempIdReplaced` re-keys the selection, drawer, subtasks and palette index (not the comment feed — see P1-2). |
+| P2-8 comment feed | `Db::stories` keeps only `''`/`comment`/`comment_added`. |
+| P2-9 no-op writes | Saving an unchanged title closes the editor without a PUT (notes not covered — see §3 #4). |
 | Dead code | Removed `ApiError::is_retryable`, `AuthError::Encoding`, `asana_core::VERSION`, `timeutil::is_overdue`, `record_pending_mutation`/`clear_pending_mutation`, `EchoRegistry::len`/`is_empty`. |
-| Test mock | `failed_toggle_rolls_back_and_reports_a_toast` now mocks `PUT`, so it exercises the real `400 -> InvalidRequest` rollback path again. |
-| Docs | README test counts (46), the two stale "still open" lists, the section-picker wording and the test name corrected. |
-
+| Test mock | `failed_toggle_rolls_back_and_reports_a_toast` mocks `PUT`. |
+| Docs | README test counts, the two stale "still open" lists, the section-picker wording and the test name corrected. |
 
 ### Batch 2 — polling, crash honesty, window and shutdown
 
 | Audit item | Fix |
 |------------|-----|
-| P2-11 rollback columns | `InverseOp::RestoreTask` now carries `notes` and `html_notes`, and `apply_inverse` restores all three notes columns. Test `rolling_back_a_notes_edit_restores_the_stored_text`. |
-| P2-13 palette churn | `search::rank` is generic over `AsRef<str>`, so the palette ranks borrowed names instead of cloning every title per keystroke. |
-| P2-16 refocus polling | Refocus polls only when `poll_interval` has elapsed. Test `refocusing_does_not_poll_before_the_interval`. |
-| P2-17 jitter | The core loop uses a re-armed jittered deadline (+/-10%, `sync::jittered_interval`) instead of a fixed ticker. Test `poll_jitter_stays_within_ten_percent`. |
-| P2-18 missing index | Schema v2 adds `idx_tasks_sync_pending`; the migration test asserts version 2 and the index. |
-| P2-19 workspace persistence | Selecting a project resolves the workspace and writes `last_workspace_gid`, so the next launch has users and projects. |
-| P2-20 stale stamping | `SelectProject`/`SelectMyTasks` drop a `view_id` older than the current one instead of rebinding the container. Test `a_stale_project_selection_is_dropped`. |
+| P2-11 rollback columns | `InverseOp::RestoreTask` carries `notes`/`html_notes` and `apply_inverse` restores all three (null originals still leak — P1-3). Test `rolling_back_a_notes_edit_restores_the_stored_text`. |
+| P2-13 palette churn | `search::rank` is generic over `AsRef<str>`; the palette ranks borrowed names. |
+| P2-16 refocus polling | Refocus polls only when `poll_interval` has elapsed. Test `refocusing_does_not_poll_before_the_interval` (passes only right after a refresh — §3 #6). |
+| P2-17 jitter | Re-armed jittered deadline (`sync::jittered_interval`). Test `poll_jitter_stays_within_ten_percent`. |
+| P2-18 missing index | Schema v2 adds `idx_tasks_sync_pending`. |
+| P2-19 workspace persistence | Selecting a project resolves the workspace and writes `last_workspace_gid`. |
+| P2-20 stale stamping | `SelectProject`/`SelectMyTasks` drop an older `view_id`. Test `a_stale_project_selection_is_dropped`. |
 | SPEC 5.1 window | 1280x800 centered, 900x600 minimum, title "Asana". |
-| SPEC 5.1 shutdown | The shell sends `Shutdown` when dropped; `CoreHandle::join` sends it and waits for the core thread, so `PRAGMA wal_checkpoint(TRUNCATE)` actually runs before exit. |
-### Still open
+| SPEC 5.1 shutdown | The shell sends `Shutdown` when dropped; `CoreHandle::join` waits, so `wal_checkpoint(TRUNCATE)` runs. |
 
-- **Hardening (SPEC4 §6.1):** parallel per-task dispatch instead of the sequential command loop (item 15); a live check of `projects` on subtask creation (item 12); `rebuild_rows` churn (item 14); page-level sync progress; cross-project move UI.
-- **Deferred by SPEC4 §7:** workspace switcher, My Tasks view, container-level quick add and `N`, due-time editing, user-resizable drawer, collapsible sections, board drag-and-drop, the `component::command` palette, app icon, generated types, server-side inbox activity.
-- **Release gate:** `cargo build --release -p asana-app` on `windows-latest` is not in CI yet; the workflow has never run here because no remote is configured.
-- **Dead surface kept on purpose:** `DueUpdate::DateTime`, `SyncStateChanged.progress` and `SelectWorkspace` are unreachable today but specified in SPEC4, so they stay until the UI that consumes them lands.
+---
 
-## Suggested fix order
+## Still open
 
-1. P0 `task_item` section hint (+ regression test) — stops tasks jumping columns.
-2. P1 `syncing` leak; P1 `TaskUpdated.detail` (or UI re-select) — drawer truth.
-3. P2-1 pagination verbatim `next_page.path`; P2-2 zombie drawer; P2-3/4 status strip; P2-5 story events.
-4. P2-6/7 search index and temp-id re-keying; P2-8 comment filter; P2-9 skip no-op writes.
-5. Dead-code sweep (P3 table), README refresh, `PATCH`->`PUT` test matcher.
-6. Then the spec gaps in milestone order: window options + graceful shutdown + workspace switcher + "+ Add Task"/`N`, `Resizable` drawer + due time, palette component + quick actions, release-build CI job.
+- **P1-1, P1-2, P1-3** above — each needs a fix plus the regression test named
+  with it.
+- **Hardening (SPEC4 §6.1):** parallel per-task dispatch instead of the
+  sequential command loop; a live check of `projects` on subtask creation;
+  `rebuild_rows` churn; page-level sync progress; cross-project move UI.
+- **Deferred by SPEC4 §7:** workspace switcher, My Tasks view, container-level
+  quick add and `N`, due-time editing, user-resizable drawer, collapsible
+  sections, board drag-and-drop, the `component::command` palette, app icon,
+  generated types, server-side inbox activity.
+- **Release gate:** `cargo build --release -p asana-app` on `windows-latest` is
+  not in CI, and the workflow has never run here.
+- **Bloat sweep:** the duplicated INSERT, the `pending_mutations` table, the
+  unused `async-channel` dependency, the stale SPEC3 citations and the two broken
+  README spans.
+
+---
+
+## Suggested order
+
+1. **P1-1** `replace_task` must not append; regression test on an unlisted gid.
+   Fixes the subtask ghost from both directions.
+2. **P1-2** re-key `stories` on `TempIdReplaced` (or stop emitting the second
+   `StoryAdded`); test the post sequence.
+3. **P1-3** drop the `COALESCE` from the notes restore; test the null original.
+4. **P2-1/2** clear the composers after submit and wire `PressEnter`; the gate,
+   both composers and the palette all benefit from one helper.
+5. **P2-3/4/5** share one due-date formatter and one no-op check between the list
+   and the drawer; stop erasing `project_name`.
+6. **P2-6/7** advance the sync clock on an empty poll; stop dropping events
+   silently.
+7. **P2-8/9/10/11** creation payloads, atomic refresh and delete, honest container
+   restore.
+8. Bloat and docs: delete the duplicated INSERT, the savepoint, `pending_mutations`
+   and the stray dependency; rename SPEC3 to SPEC4 in the source comments; fix the
+   three broken code spans.
