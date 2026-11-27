@@ -712,7 +712,25 @@ impl Engine {
 
         match fields_result {
             Ok(list) => {
-                self.custom_fields = list.iter().filter_map(field_definition).collect();
+                // Merge, do not replace: workspace fields arrive after the
+                // project settings, and replacing would drop the project
+                // attribution that decides where each chip is shown.
+                for definition in list.iter().filter_map(field_definition) {
+                    match self
+                        .custom_fields
+                        .iter_mut()
+                        .find(|existing| existing.gid == definition.gid)
+                    {
+                        Some(existing) => {
+                            existing.name = definition.name;
+                            existing.kind = definition.kind;
+                            if !definition.options.is_empty() {
+                                existing.options = definition.options;
+                            }
+                        }
+                        None => self.custom_fields.push(definition),
+                    }
+                }
                 if let Ok(json) = serde_json::to_string(&self.custom_fields) {
                     let _ = self
                         .db

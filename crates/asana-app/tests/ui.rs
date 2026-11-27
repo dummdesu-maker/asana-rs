@@ -1680,6 +1680,29 @@ fn fields_wait_for_their_project_attribution(cx: &mut TestAppContext) {
     }));
 }
 
+/// The PAT gate waits for the core's auth decision instead of flashing first.
+#[gpui_kit::test]
+fn the_pat_gate_waits_for_the_auth_decision(cx: &mut TestAppContext) {
+    let (window, shell) = open_shell(cx, fake_core());
+    assert!(!shell.update(cx, |view, _| view.auth_decided()));
+
+    // Before the decision the window shows the cover, not the PAT form.
+    cx.update_window(window.into(), |_, window, cx| {
+        shell.update(cx, |_view, cx| cx.notify());
+        window.refresh();
+    })
+    .expect("render the cover before auth is decided");
+
+    apply(cx, window, &shell, CoreEvent::AuthRequired { reason: None });
+    assert!(shell.update(cx, |view, _| view.auth_decided()));
+
+    cx.update_window(window.into(), |_, window, cx| {
+        shell.update(cx, |_view, cx| cx.notify());
+        window.refresh();
+    })
+    .expect("render the PAT gate once auth is decided");
+}
+
 /// The settings menu lists saved accounts.
 #[gpui_kit::test]
 fn the_settings_menu_lists_accounts(cx: &mut TestAppContext) {

@@ -601,8 +601,8 @@ and view mode.
 ## 6. Acceptance gates
 
 These are the checks that must pass before a milestone is called done. They
-describe the current, runnable suite (105 tests: 27 transport, 20
-cache/optimistic/sync, 15 engine, 35 shell, 8 app unit — 4 ranking and 4 Inbox
+describe the current, runnable suite (106 tests: 27 transport, 20
+cache/optimistic/sync, 15 engine, 36 shell, 8 app unit — 4 ranking and 4 Inbox
 labels), not an aspiration.
 
 **Milestone 1 - transport.**

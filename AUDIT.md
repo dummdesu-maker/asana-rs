@@ -26,12 +26,12 @@ polish/docs.
 |---|---|---|
 | Format | `cargo fmt --check` | clean |
 | Lints | `cargo clippy --workspace --all-targets -- -D warnings` | clean |
-| Tests | `cargo test --workspace` | 105 passed, 0 failed |
+| Tests | `cargo test --workspace` | 106 passed, 0 failed |
 | Build | `cargo build -p asana-app` | clean |
 | CLI | `asana-rs --print-db-path` | resolves the cache path |
 | Docs | no citation of a deleted spec, no broken code span | clean |
 
-Suite split: 27 transport, 20 cache/optimistic/sync, 15 engine, 35 shell, 8 app
+Suite split: 27 transport, 20 cache/optimistic/sync, 15 engine, 36 shell, 8 app
 unit (4 ranking, 4 Inbox labels).
 
 ---
@@ -186,6 +186,19 @@ copy-paste section banners are gone.
 The container kind is stored with its gid; a My Tasks section move is refused
 before mutating; event drops warn and the channel is roomier; the suite gains
 echo, expired-token, Retry-After, palette-Enter and view-mode coverage.
+
+### Thirty-seventh pass — no PAT flash, chips survive the field refresh
+
+The window rendered the PAT gate whenever `authenticated` was false, which is also
+true for the first frames of a signed-in start before `AuthSucceeded` arrives. A
+new `auth_checked` flag keeps the cover up until the core reports an auth outcome,
+so the gate only appears when it is the real answer.
+
+List chips vanished after the first view because `refresh_people` (the deferred
+workspace field fetch) *replaced* `custom_fields` with workspace definitions,
+dropping the project attribution the strict filter needs; opening a drawer
+refetched project settings and brought them back. Workspace definitions are now
+merged by gid, updating name/kind/options while keeping each field's project list.
 
 ### Thirty-sixth pass — no spurious sign-out, account switcher
 

@@ -140,6 +140,9 @@ pub struct AppShell {
     first_sync_done: bool,
     /// The workspace's custom fields, with the options an edit can choose from.
     custom_fields: Vec<CustomFieldDefinition>,
+    /// Whether the core has decided about auth yet; until then the window shows
+    /// the loading screen instead of flashing the PAT gate.
+    auth_checked: bool,
     /// Saved accounts for the settings switcher, and which one is current.
     accounts: Vec<AccountSummary>,
     current_account: Option<String>,
@@ -263,6 +266,7 @@ impl AppShell {
             inbox_error: None,
             first_sync_done: false,
             custom_fields: Vec::new(),
+            auth_checked: false,
             accounts: Vec::new(),
             current_account: None,
             project_sections: Vec::new(),
@@ -430,6 +434,7 @@ impl AppShell {
     fn apply(&mut self, event: CoreEvent, _cx: &mut Context<Self>) {
         match event {
             CoreEvent::AuthRequired { reason } => {
+                self.auth_checked = true;
                 self.authenticated = false;
                 self.connecting = false;
                 self.pat_error = reason;
@@ -441,6 +446,7 @@ impl AppShell {
                 self.first_sync_done = false;
             }
             CoreEvent::AuthSucceeded { me } => {
+                self.auth_checked = true;
                 self.authenticated = true;
                 self.connecting = false;
                 self.pat_error = None;
@@ -3050,6 +3056,12 @@ impl AppShell {
         cx.notify();
     }
 
+    /// Whether the core has reported an auth outcome (UI tests drive this).
+    #[doc(hidden)]
+    pub fn auth_decided(&self) -> bool {
+        self.auth_checked
+    }
+
     /// Number of accounts in the settings switcher (UI tests drive this).
     #[doc(hidden)]
     pub fn account_count(&self) -> usize {
@@ -4047,6 +4059,11 @@ impl Render for AppShell {
             self.run_pending_submit(submit, window, cx);
         }
 
+        // Before the core reports an auth outcome, show the cover: the PAT gate
+        // must not flash for a signed-in user on every start.
+        if !self.authenticated && !self.auth_checked {
+            return self.render_loading_screen(cx);
+        }
         if !self.authenticated {
             return self.render_auth_gate(cx);
         }
