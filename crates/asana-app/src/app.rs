@@ -1304,6 +1304,7 @@ impl AppShell {
         let border = cx.theme().border;
         let popover = cx.theme().popover;
         let muted_bg = cx.theme().muted;
+        let warning = cx.theme().warning;
 
         let header = h_flex()
             .items_center()
@@ -1340,6 +1341,23 @@ impl AppShell {
                     }))
             })
             .child(div().flex_1())
+            .children(detail.sync_pending.then(|| {
+                h_flex()
+                    .gap_1()
+                    .items_center()
+                    .px_2()
+                    .py_1()
+                    .rounded_md()
+                    .bg(warning.opacity(0.14))
+                    .child(
+                        Icon::new(IconName::CircleDashed)
+                            .w(px(11.))
+                            .h(px(11.))
+                            .text_color(warning),
+                    )
+                    .child(Label::new("Saving").text_xs().text_color(warning))
+                    .into_any_element()
+            }))
             .child(
                 button("copy-task-link")
                     .icon(IconName::Link)
@@ -2191,6 +2209,7 @@ impl AppShell {
             .id(ElementId::Name(format!("task-{}", task.gid).into()))
             .w_full()
             .overflow_hidden()
+            .opacity(if task.sync_pending { 0.55 } else { 1.0 })
             .h(px(46.))
             .px_4()
             .gap_3()
@@ -3176,6 +3195,17 @@ impl AppShell {
 
     fn render_list(&mut self, cx: &mut Context<Self>) -> AnyElement {
         if self.rows.is_empty() {
+            if self.syncing {
+                // Nothing cached yet: show that rows are on their way.
+                let block = cx.theme().muted;
+                return v_flex()
+                    .flex_1()
+                    .size_full()
+                    .overflow_hidden()
+                    .py_2()
+                    .children((0..6).map(|_| skeleton_row(block)))
+                    .into_any_element();
+            }
             return empty_state(IconName::ListChecks, "No tasks yet", cx);
         }
 
@@ -3254,7 +3284,7 @@ impl AppShell {
                 })
                 .w(px(12.))
                 .h(px(12.))
-                .text_color(muted),
+                .text_color(if self.syncing { warning } else { muted }),
             )
             .child(
                 Label::new(if self.syncing {
@@ -3263,7 +3293,12 @@ impl AppShell {
                     "Up to date"
                 })
                 .text_xs()
-                .text_color(muted),
+                .font_weight(if self.syncing {
+                    FontWeight::SEMIBOLD
+                } else {
+                    FontWeight::NORMAL
+                })
+                .text_color(if self.syncing { warning } else { muted }),
             );
 
         if let Some((level, message)) = &self.status
@@ -3636,6 +3671,27 @@ impl AppShell {
                     .truncate(),
             )
             .child(div().flex_1())
+            .children(self.syncing.then(|| {
+                h_flex()
+                    .gap_1()
+                    .items_center()
+                    .px_2()
+                    .py_1()
+                    .rounded_md()
+                    .bg(cx.theme().warning.opacity(0.14))
+                    .child(
+                        Icon::new(IconName::CircleDashed)
+                            .w(px(11.))
+                            .h(px(11.))
+                            .text_color(cx.theme().warning),
+                    )
+                    .child(
+                        Label::new("Syncing")
+                            .text_xs()
+                            .text_color(cx.theme().warning),
+                    )
+                    .into_any_element()
+            }))
             .child(
                 button("refresh")
                     .icon(IconName::RefreshCw)
@@ -4325,6 +4381,24 @@ fn due_chip(due: String, colour: Hsla, background: Hsla, scope: &str) -> AnyElem
                 .text_xs()
                 .text_color(color),
         )
+        .into_any_element()
+}
+
+/// One placeholder row while the first load is in flight.
+fn skeleton_row(block: Hsla) -> AnyElement {
+    h_flex()
+        .h(px(46.))
+        .w_full()
+        .gap_3()
+        .px_4()
+        .items_center()
+        .border_b_1()
+        .border_color(block.opacity(0.25))
+        .child(div().w(px(15.)).h(px(15.)).rounded_sm().bg(block))
+        .child(div().h(px(10.)).w(px(180.)).rounded_sm().bg(block))
+        .child(div().flex_1())
+        .child(div().h(px(18.)).w(px(54.)).rounded_md().bg(block))
+        .child(div().w(px(20.)).h(px(20.)).rounded_full().bg(block))
         .into_any_element()
 }
 

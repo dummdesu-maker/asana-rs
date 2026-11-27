@@ -187,6 +187,19 @@ The container kind is stored with its gid; a My Tasks section move is refused
 before mutating; event drops warn and the channel is roomier; the suite gains
 echo, expired-token, Retry-After, palette-Enter and view-mode coverage.
 
+### Twenty-eighth pass — visible fetching
+
+Loading was only a dimmed pane and a spinner on the Refresh button. Now:
+
+- a **Syncing** badge sits in the view header while a sync runs, and the footer's
+  "Syncing..." is warning-coloured and semibold (the Refresh button keeps its
+  spinner);
+- an empty list during the first sync shows six skeleton rows instead of "No
+  tasks yet";
+- the drawer shows a **Saving** badge in its header while the open task has a
+  write in flight, and a pending row is dimmed — the same state that already
+  blocks further field edits.
+
 ### Twenty-seventh pass — sync on open, lighter view load
 
 The sync loop used to wait one jittered interval (up to 60 s) before its first
