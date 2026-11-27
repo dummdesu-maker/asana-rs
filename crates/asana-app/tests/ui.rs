@@ -1548,3 +1548,33 @@ fn a_second_project_offers_its_sections(cx: &mut TestAppContext) {
     })
     .expect("render the second project's section menu");
 }
+
+/// The detail event ends the loading state, so skeletons do not stick.
+#[gpui_kit::test]
+fn a_loaded_detail_clears_the_loading_state(cx: &mut TestAppContext) {
+    let (window, shell) = open_shell(cx, fake_core());
+    shell.update(cx, |view, _| view.request_task("t1".into()));
+    assert!(shell.update(cx, |view, _| view.detail_pending()));
+
+    apply(
+        cx,
+        window,
+        &shell,
+        CoreEvent::TaskDetailLoaded {
+            requested_gid: "t1".into(),
+            task: detail("t1", "Task 1"),
+            subtasks: Vec::new(),
+            stories: Vec::new(),
+        },
+    );
+    assert!(
+        !shell.update(cx, |view, _| view.detail_pending()),
+        "loading must end when the detail arrives"
+    );
+
+    cx.update_window(window.into(), |_, window, cx| {
+        shell.update(cx, |_view, cx| cx.notify());
+        window.refresh();
+    })
+    .expect("render the loaded drawer");
+}

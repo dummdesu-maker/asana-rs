@@ -26,12 +26,12 @@ polish/docs.
 |---|---|---|
 | Format | `cargo fmt --check` | clean |
 | Lints | `cargo clippy --workspace --all-targets -- -D warnings` | clean |
-| Tests | `cargo test --workspace` | 99 passed, 0 failed |
+| Tests | `cargo test --workspace` | 100 passed, 0 failed |
 | Build | `cargo build -p asana-app` | clean |
 | CLI | `asana-rs --print-db-path` | resolves the cache path |
 | Docs | no citation of a deleted spec, no broken code span | clean |
 
-Suite split: 27 transport, 19 cache/optimistic/sync, 15 engine, 30 shell, 8 app
+Suite split: 27 transport, 19 cache/optimistic/sync, 15 engine, 31 shell, 8 app
 unit (4 ranking, 4 Inbox labels).
 
 ---
@@ -186,6 +186,14 @@ copy-paste section banners are gone.
 The container kind is stored with its gid; a My Tasks section move is refused
 before mutating; event drops warn and the channel is roomier; the suite gains
 echo, expired-token, Retry-After, palette-Enter and view-mode coverage.
+
+### Thirtieth pass — skeletons end with the load
+
+The drawer's `pending_detail` marker was *set* when a detail event arrived
+instead of cleared, so `loading` stayed true forever: the description always
+showed skeleton lines and empty subtasks/comments always showed placeholder rows.
+The event now clears the marker, and a test asserts the flag flips false when the
+detail lands.
 
 ### Twenty-ninth pass — drawer skeletons
 

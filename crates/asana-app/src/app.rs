@@ -605,7 +605,8 @@ impl AppShell {
                 // not throw away an edit in progress.
                 let switching = self.selected_task.as_deref() != Some(requested_gid.as_str());
                 self.selected_task = Some(requested_gid.clone());
-                self.pending_detail = Some(requested_gid);
+                // The detail arrived: skeletons give way to the real content.
+                self.pending_detail = None;
                 if switching {
                     self.title_edit = None;
                     self.notes_edit = None;
@@ -2465,6 +2466,12 @@ impl AppShell {
     #[doc(hidden)]
     pub fn toggle_project(&mut self, project_gid: &str, cx: &mut Context<Self>) {
         self.toggle_project_collapsed(project_gid, cx);
+    }
+
+    /// Whether the open task's detail is still in flight (UI tests drive this).
+    #[doc(hidden)]
+    pub fn detail_pending(&self) -> bool {
+        self.pending_detail.is_some()
     }
 
     /// Whether the drawer has collapsed one project group.
