@@ -136,6 +136,8 @@ pub struct AppShell {
     inbox_unread: usize,
     /// Why the last Inbox load failed, shown in the pane when it is empty.
     inbox_error: Option<String>,
+    /// True once the first sync after sign-in has finished (success or not).
+    first_sync_done: bool,
     /// The workspace's custom fields, with the options an edit can choose from.
     custom_fields: Vec<CustomFieldDefinition>,
     /// Sections of every project the open task belongs to.
@@ -256,6 +258,7 @@ impl AppShell {
             inbox_items: Vec::new(),
             inbox_unread: 0,
             inbox_error: None,
+            first_sync_done: false,
             custom_fields: Vec::new(),
             project_sections: Vec::new(),
             field_menu: None,
@@ -430,11 +433,13 @@ impl AppShell {
                 self.selected_task = None;
                 self.pending_detail = None;
                 self.detail = None;
+                self.first_sync_done = false;
             }
             CoreEvent::AuthSucceeded { me } => {
                 self.authenticated = true;
                 self.connecting = false;
                 self.pat_error = None;
+                self.first_sync_done = false;
                 if !self
                     .notifications
                     .first()
@@ -641,6 +646,11 @@ impl AppShell {
             }
             CoreEvent::SyncStateChanged { syncing, .. } => {
                 self.syncing = syncing;
+                // The very first refresh has finished (even if it failed): the
+                // loading cover can give way to the real UI.
+                if !syncing && self.authenticated {
+                    self.first_sync_done = true;
+                }
             }
             CoreEvent::Toast { level, message } => {
                 self.connecting = false;
@@ -2468,6 +2478,12 @@ impl AppShell {
         self.toggle_project_collapsed(project_gid, cx);
     }
 
+    /// Whether the first sync has finished (UI tests drive this).
+    #[doc(hidden)]
+    pub fn first_sync_finished(&self) -> bool {
+        self.first_sync_done
+    }
+
     /// Whether the open task's detail is still in flight (UI tests drive this).
     #[doc(hidden)]
     pub fn detail_pending(&self) -> bool {
@@ -3352,6 +3368,58 @@ impl AppShell {
         std::process::exit(0);
     }
 
+    /// Full-window cover shown until the first sync finishes.
+    fn render_loading_screen(&self, cx: &mut Context<Self>) -> AnyElement {
+        let background = cx.theme().background;
+        let foreground = cx.theme().foreground;
+        let muted = cx.theme().muted_foreground;
+        let accent = cx.theme().accent;
+        let border = cx.theme().border;
+        v_flex()
+            .size_full()
+            .items_center()
+            .justify_center()
+            .gap_5()
+            .bg(background)
+            .child(
+                h_flex()
+                    .gap_3()
+                    .items_center()
+                    .child(skeleton_box(26., 26., accent))
+                    .child(
+                        Label::new("asana-rs")
+                            .text_2xl()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(foreground),
+                    ),
+            )
+            .child(
+                v_flex()
+                    .w(px(320.))
+                    .gap_3()
+                    .items_center()
+                    .child(
+                        Label::new("Syncing your workspace")
+                            .text_sm()
+                            .text_color(foreground),
+                    )
+                    .child(
+                        Label::new("Projects, tasks and fields, one moment...")
+                            .text_xs()
+                            .text_color(muted),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .h(px(4.))
+                            .rounded_full()
+                            .bg(border)
+                            .child(div().w(px(140.)).h(px(4.)).rounded_full().bg(accent)),
+                    ),
+            )
+            .into_any_element()
+    }
+
     fn render_footer(&self, cx: &mut Context<Self>) -> AnyElement {
         let muted = cx.theme().muted_foreground;
         let border = cx.theme().border;
@@ -3878,6 +3946,10 @@ impl Render for AppShell {
 
         if !self.authenticated {
             return self.render_auth_gate(cx);
+        }
+
+        if !self.first_sync_done {
+            return self.render_loading_screen(cx);
         }
 
         // Reserve the drawer as soon as a task is selected: while the next

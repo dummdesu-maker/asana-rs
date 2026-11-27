@@ -1578,3 +1578,49 @@ fn a_loaded_detail_clears_the_loading_state(cx: &mut TestAppContext) {
     })
     .expect("render the loaded drawer");
 }
+
+/// The loading cover stays until the first sync attempt finishes.
+#[gpui_kit::test]
+fn the_first_sync_cover_lifts_when_the_sync_ends(cx: &mut TestAppContext) {
+    let (window, shell) = open_shell(cx, fake_core());
+    assert!(!shell.update(cx, |view, _| view.first_sync_finished()));
+
+    apply(
+        cx,
+        window,
+        &shell,
+        CoreEvent::AuthSucceeded {
+            me: UserSummary {
+                gid: "u1".into(),
+                name: "Ada".into(),
+                email: None,
+            },
+        },
+    );
+    assert!(
+        !shell.update(cx, |view, _| view.first_sync_finished()),
+        "signing in starts the cover again"
+    );
+
+    // Render the cover itself.
+    cx.update_window(window.into(), |_, window, cx| {
+        shell.update(cx, |_view, cx| cx.notify());
+        window.refresh();
+    })
+    .expect("render the loading cover");
+
+    apply(
+        cx,
+        window,
+        &shell,
+        CoreEvent::SyncStateChanged {
+            syncing: false,
+            last_synced_at: Some(0),
+            progress: None,
+        },
+    );
+    assert!(
+        shell.update(cx, |view, _| view.first_sync_finished()),
+        "the cover lifts when the first sync ends"
+    );
+}
