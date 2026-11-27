@@ -187,6 +187,20 @@ The container kind is stored with its gid; a My Tasks section move is refused
 before mutating; event drops warn and the channel is roomier; the suite gains
 echo, expired-token, Retry-After, palette-Enter and view-mode coverage.
 
+### Forty-third pass — real scrolling, batched rendering
+
+The Inbox could not scroll: its rows sat in a `flex_1` child without `min_h(0)`,
+so the child grew with the content instead of overflowing. The board had the
+opposite problem: columns grew past the viewport and nothing scrolled them. Each
+column is now a fixed-height pane with its own vertical scroll while the board
+scrolls sideways.
+
+Rendering is batched like a virtual list, without needing per-row measurement:
+the board draws 60 cards per column and a **Show 60 more** button, and the
+expanded project list draws 60 entries with **Show more projects (N)**. The task
+list was already virtualised with `v_virtual_list`; chips now use hashed field
+definitions (previous pass).
+
 ### Forty-second pass — stop per-frame scans
 
 Lag had two algorithmic causes. Every chip looked up its definition with a

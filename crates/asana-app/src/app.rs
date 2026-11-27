@@ -145,6 +145,9 @@ pub struct AppShell {
     field_gid_by_name: std::collections::HashMap<String, String>,
     /// Whether the sidebar shows every project or just the recent few.
     show_all_projects: bool,
+    /// How many projects the expanded list and each board column show.
+    project_limit: usize,
+    board_card_limit: usize,
     /// Whether the core has decided about auth yet; until then the window shows
     /// the loading screen instead of flashing the PAT gate.
     auth_checked: bool,
@@ -274,6 +277,8 @@ impl AppShell {
             field_by_gid: std::collections::HashMap::new(),
             field_gid_by_name: std::collections::HashMap::new(),
             show_all_projects: false,
+            project_limit: 60,
+            board_card_limit: 60,
             auth_checked: false,
             accounts: Vec::new(),
             current_account: None,
@@ -2109,7 +2114,7 @@ impl AppShell {
         // one row so a workspace with hundreds cannot bury the sidebar.
         let recent_limit = 6.min(self.projects.len());
         let shown = if self.show_all_projects {
-            self.projects.len()
+            self.projects.len().min(self.project_limit)
         } else {
             recent_limit
         };
@@ -2146,7 +2151,7 @@ impl AppShell {
             );
         }
         if self.show_all_projects {
-            projects.extend(self.projects[recent_limit..].iter().map(|project| {
+            projects.extend(self.projects[shown..].iter().map(|project| {
                 let gid = project.gid.clone();
                 let active = !self.show_inbox
                     && self.active_container.as_deref() == Some(project.gid.as_str());
@@ -2157,6 +2162,19 @@ impl AppShell {
                         cx.listener(move |this, _, _, cx| this.select_project(gid.clone(), cx)),
                     )
             }));
+            if shown < self.projects.len() {
+                projects.push(
+                    sidebar_item(format!(
+                        "Show more projects ({})",
+                        self.projects.len() - shown
+                    ))
+                    .icon(IconName::ChevronDown)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.project_limit += 60;
+                        cx.notify();
+                    })),
+                );
+            }
         }
 
         let header_avatar = div()
@@ -3283,9 +3301,9 @@ impl AppShell {
         let border = cx.theme().border;
         let column_bg = cx.theme().muted;
         let count = tasks.len();
-        // A column with hundreds of cards renders every one eagerly; the board
-        // shows a working set and says how many more there are.
-        let shown = tasks.len().min(60);
+        // A column with hundreds of cards renders a batch; the rest arrive on
+        // demand instead of building every card on every frame.
+        let shown = tasks.len().min(self.board_card_limit);
         let cards: Vec<AnyElement> = tasks
             .into_iter()
             .take(shown)
@@ -3297,9 +3315,14 @@ impl AppShell {
         if hidden > 0 {
             body = body.child(
                 div().py_1().flex().justify_center().child(
-                    Label::new(format!("+{hidden} more"))
-                        .text_xs()
-                        .text_color(muted),
+                    button(ElementId::Name(format!("board-more-{section_gid}").into()))
+                        .label(format!("Show {} more", hidden.min(60)))
+                        .compact()
+                        .ghost()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.board_card_limit += 60;
+                            cx.notify();
+                        })),
                 ),
             );
         }
@@ -3314,9 +3337,22 @@ impl AppShell {
         }
         body = body.children(cards);
 
+        // The column owns its vertical scroll: the board scrolls sideways, each
+        // column scrolls its own cards.
+        let body_scroll = div()
+            .id(ElementId::Name(
+                format!("column-scroll-{section_gid}").into(),
+            ))
+            .flex_1()
+            .min_h(px(0.))
+            .overflow_y_scrollbar()
+            .child(body);
+
         v_flex()
             .id(ElementId::Name(format!("column-{section_gid}").into()))
             .w(layout.column)
+            .h_full()
+            .min_h(px(0.))
             .flex_shrink_0()
             .gap_2()
             .p_2()
@@ -3339,7 +3375,7 @@ impl AppShell {
                     )
                     .child(Label::new(count.to_string()).text_xs().text_color(muted)),
             )
-            .child(body)
+            .child(body_scroll)
             .into_any_element()
     }
 
@@ -3865,7 +3901,7 @@ impl AppShell {
             .children(banner)
             .child(toolbar)
             .child(
-                div().flex_1().overflow_y_scrollbar().child(
+                div().flex_1().min_h(px(0.)).overflow_y_scrollbar().child(
                     h_flex().justify_center().child(
                         v_flex()
                             .w_full()
