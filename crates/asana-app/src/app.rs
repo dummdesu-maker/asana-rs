@@ -1294,6 +1294,8 @@ impl AppShell {
         let Some(detail) = self.detail.clone() else {
             return Some(self.render_drawer_skeleton(layout, cx));
         };
+        // The cached copy is on screen while the network refresh is in flight.
+        let loading = self.pending_detail.as_deref() == Some(detail.gid.as_str());
 
         let task_gid = self
             .selected_task
@@ -1439,6 +1441,17 @@ impl AppShell {
                 .into_any_element(),
         };
 
+        let notes_area: AnyElement = if loading && self.notes_edit.is_none() {
+            v_flex()
+                .gap_2()
+                .child(skeleton_line(muted_bg))
+                .child(skeleton_line(muted_bg))
+                .child(skeleton_line(muted_bg))
+                .into_any_element()
+        } else {
+            notes_area
+        };
+
         let subtask_rows: Vec<AnyElement> = self
             .subtasks
             .iter()
@@ -1473,6 +1486,21 @@ impl AppShell {
                     .into_any_element()
             })
             .collect();
+        let subtask_rows: Vec<AnyElement> = if loading && self.subtasks.is_empty() {
+            (0..2)
+                .map(|_| {
+                    h_flex()
+                        .gap_2()
+                        .py_1()
+                        .items_center()
+                        .child(skeleton_box(15., 15., muted_bg))
+                        .child(skeleton_line(muted_bg))
+                        .into_any_element()
+                })
+                .collect()
+        } else {
+            subtask_rows
+        };
 
         let comment_rows: Vec<AnyElement> = self
             .stories
@@ -1625,6 +1653,32 @@ impl AppShell {
                     .into_any_element()
             })
             .collect();
+        let field_rows: Vec<AnyElement> = if loading && detail.fields.is_empty() {
+            (0..2).map(|_| skeleton_field_row(muted_bg)).collect()
+        } else {
+            field_rows
+        };
+        let comment_rows: Vec<AnyElement> = if loading && self.stories.is_empty() {
+            (0..2)
+                .map(|_| {
+                    h_flex()
+                        .gap_2()
+                        .items_start()
+                        .py_1()
+                        .child(skeleton_box(22., 22., muted_bg))
+                        .child(
+                            v_flex()
+                                .flex_1()
+                                .gap_1()
+                                .child(skeleton_box(90., 9., muted_bg))
+                                .child(skeleton_line(muted_bg)),
+                        )
+                        .into_any_element()
+                })
+                .collect()
+        } else {
+            comment_rows
+        };
 
         let section_label = |icon: IconName, text: &str| {
             h_flex()
@@ -1678,7 +1732,9 @@ impl AppShell {
                             .map(|section| section.name.clone())
                     })
                     .unwrap_or(section_name);
-                let section_control = if project_info
+                let section_control: AnyElement = if project_info.is_none() && loading {
+                    skeleton_box(46., 14., muted_bg)
+                } else if project_info
                     .map(|info| !info.sections.is_empty())
                     .unwrap_or(false)
                 {
@@ -2350,6 +2406,11 @@ impl AppShell {
         project_gid: &str,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
+        if detail.fields.is_empty() && self.pending_detail.as_deref() == Some(detail.gid.as_str()) {
+            return (0..2)
+                .map(|_| skeleton_field_row(cx.theme().muted))
+                .collect();
+        }
         detail
             .fields
             .iter()
@@ -2983,6 +3044,29 @@ impl AppShell {
         }
 
         if buckets.is_empty() {
+            if self.syncing {
+                let block = cx.theme().muted;
+                let background = cx.theme().secondary;
+                return h_flex()
+                    .gap_3()
+                    .p_4()
+                    .size_full()
+                    .overflow_hidden()
+                    .children((0..3).map(|_| {
+                        v_flex()
+                            .w(px(260.))
+                            .flex_shrink_0()
+                            .gap_2()
+                            .rounded_lg()
+                            .bg(background.opacity(0.25))
+                            .p_3()
+                            .child(skeleton_box(80., 12., block))
+                            .child(skeleton_box(236., 70., block))
+                            .child(skeleton_box(236., 70., block))
+                            .into_any_element()
+                    }))
+                    .into_any_element();
+            }
             return empty_state(IconName::Kanban, "No sections yet", cx);
         }
 
@@ -4381,6 +4465,42 @@ fn due_chip(due: String, colour: Hsla, background: Hsla, scope: &str) -> AnyElem
                 .text_xs()
                 .text_color(color),
         )
+        .into_any_element()
+}
+
+/// A grey bar used inside drawer skeletons.
+fn skeleton_line(block: Hsla) -> AnyElement {
+    div()
+        .h(px(10.))
+        .w_full()
+        .rounded_sm()
+        .bg(block)
+        .into_any_element()
+}
+
+/// One placeholder row for a custom field still loading.
+fn skeleton_field_row(block: Hsla) -> AnyElement {
+    h_flex()
+        .gap_3()
+        .py_2()
+        .items_center()
+        .child(
+            div()
+                .w(px(104.))
+                .flex_shrink_0()
+                .child(skeleton_box(60., 9., block)),
+        )
+        .child(skeleton_box(64., 18., block))
+        .into_any_element()
+}
+
+/// A fixed-size grey block for skeletons.
+fn skeleton_box(width: f32, height: f32, block: Hsla) -> AnyElement {
+    div()
+        .w(px(width))
+        .h(px(height))
+        .rounded_sm()
+        .bg(block)
         .into_any_element()
 }
 

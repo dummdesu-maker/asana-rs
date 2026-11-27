@@ -187,6 +187,16 @@ The container kind is stored with its gid; a My Tasks section move is refused
 before mutating; event drops warn and the channel is roomier; the suite gains
 echo, expired-token, Retry-After, palette-Enter and view-mode coverage.
 
+### Twenty-ninth pass — drawer skeletons
+
+While a cached task is on screen and its network refresh is in flight, the drawer
+now fills each still-loading region with grey placeholders: three lines for the
+description, two rows for custom fields (only when none are cached), a small block
+for a project's section until `ProjectSectionsLoaded` arrives, two rows for
+subtasks and two for comments. The board's cold start shows three skeleton columns
+instead of "No sections yet". Content that is already cached (title, chips, dates)
+still renders immediately; skeletons only mark what is genuinely outstanding.
+
 ### Twenty-eighth pass — visible fetching
 
 Loading was only a dimmed pane and a spinner on the Refresh button. Now:
