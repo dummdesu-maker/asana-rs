@@ -612,8 +612,23 @@ impl Engine {
                 if self.workspace_gid.is_none() {
                     self.workspace_gid = workspaces.first().map(|workspace| workspace.gid.clone());
                 }
+                // The saved workspace may belong to another account. Keep it
+                // only if this account can see it; otherwise pick the first.
+                let accessible = self
+                    .workspace_gid
+                    .as_deref()
+                    .is_some_and(|gid| workspaces.iter().any(|workspace| workspace.gid == gid));
+                if !accessible {
+                    self.workspace_gid = workspaces.first().map(|workspace| workspace.gid.clone());
+                    self.container = None;
+                    if let Some(gid) = self.workspace_gid.clone() {
+                        let _ = self.db.set_setting("last_workspace_gid", &gid);
+                    }
+                }
+
                 if let Some(workspace_gid) = self.workspace_gid.clone() {
                     self.refresh_workspace(&workspace_gid).await;
+                    self.ensure_container_in(&workspace_gid);
                 }
                 self.emit_snapshot();
             }
@@ -1730,6 +1745,34 @@ impl Engine {
         );
     }
 
+    /// Keeps the open container only if it belongs to this workspace; otherwise
+    /// falls back to the workspace's first project.
+    fn ensure_container_in(&mut self, workspace_gid: &str) {
+        let projects = self.db.projects(workspace_gid).unwrap_or_default();
+        match &self.container {
+            // Nothing was open, and a fresh start should stay on no container,
+            // not silently jump into a project.
+            None => return,
+            Some(Container::UserTaskList { .. }) => return,
+            Some(Container::Project { gid })
+                if projects.iter().any(|project| &project.gid == gid) =>
+            {
+                return;
+            }
+            Some(Container::Project { .. }) => {}
+        }
+        match projects.first() {
+            Some(project) => {
+                self.container = Some(Container::Project {
+                    gid: project.gid.clone(),
+                });
+                let _ = self.db.set_setting("active_container_gid", &project.gid);
+                let _ = self.db.set_setting("active_container_kind", "project");
+            }
+            None => self.container = None,
+        }
+    }
+
     /// Remembers an account and keeps a token copy so it can be switched back to.
     fn record_account(&mut self, me: &UserSummary) {
         self.current_account = Some(me.gid.clone());
@@ -1793,7 +1836,10 @@ impl Engine {
             return;
         }
         self.client = None;
-        self.current_account = Some(gid);
+        // Deliberately not set here: bootstrap compares the signed-in account
+        // with the stored one to decide whether the cache belongs to someone
+        // else. Setting it early would keep the previous account's workspace.
+        self.current_account = None;
         self.bootstrap().await;
     }
 

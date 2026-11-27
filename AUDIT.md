@@ -187,6 +187,16 @@ The container kind is stored with its gid; a My Tasks section move is refused
 before mutating; event drops warn and the channel is roomier; the suite gains
 echo, expired-token, Retry-After, palette-Enter and view-mode coverage.
 
+### Thirty-eighth pass — a switched account gets its own workspace
+
+After switching accounts the old workspace gid stayed in `last_workspace_gid`, so
+every request went to a workspace the new token cannot see and returned 403 in a
+loop. Switching now resets `current_account` before bootstrap (so the cache is
+cleared as for a new account), and bootstrap validates the stored workspace
+against `GET /workspaces`: an inaccessible one is replaced by the first the
+account can see, and a project container that is not in that workspace falls back
+to its first project. A fresh start with no container still stays on no container.
+
 ### Thirty-seventh pass — no PAT flash, chips survive the field refresh
 
 The window rendered the PAT gate whenever `authenticated` was false, which is also
