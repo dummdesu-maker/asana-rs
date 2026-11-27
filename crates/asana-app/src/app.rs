@@ -2440,19 +2440,7 @@ impl AppShell {
         detail
             .fields
             .iter()
-            .filter(|field| {
-                self.custom_fields
-                    .iter()
-                    .find(|definition| {
-                        definition.gid == field.gid
-                            || (field.gid.is_empty() && definition.name == field.name)
-                    })
-                    .map(|definition| {
-                        definition.projects.is_empty()
-                            || definition.projects.iter().any(|gid| gid == project_gid)
-                    })
-                    .unwrap_or(true)
-            })
+            .filter(|field| self.field_belongs_to_project(field, project_gid))
             .take(6)
             .map(|field| {
                 h_flex()
@@ -2559,6 +2547,23 @@ impl AppShell {
     }
 
     /// Whether a field is declared in the project being viewed.
+    /// Whether a field is declared in one project. Unknown attribution stays
+    /// hidden: a stale or unseen definition must not put another project's field
+    /// under the open one before the settings arrive.
+    fn field_belongs_to_project(&self, field: &FieldValue, project_gid: &str) -> bool {
+        self.custom_fields
+            .iter()
+            .find(|definition| {
+                definition.gid == field.gid
+                    || (field.gid.is_empty() && definition.name == field.name)
+            })
+            .map(|definition| {
+                definition.projects.is_empty()
+                    || definition.projects.iter().any(|gid| gid == project_gid)
+            })
+            .unwrap_or(false)
+    }
+
     fn field_in_view(&self, field: &FieldValue) -> bool {
         let Some(container) = self.active_container.as_deref() else {
             return true;
@@ -2998,6 +3003,18 @@ impl AppShell {
             Point::default(),
         ));
         cx.notify();
+    }
+
+    /// Whether a named field belongs to one project (UI tests drive this).
+    #[doc(hidden)]
+    pub fn field_visible_for_project(&self, field_name: &str, project_gid: &str) -> bool {
+        let field = FieldValue {
+            gid: String::new(),
+            name: field_name.to_string(),
+            value: String::new(),
+            color: None,
+        };
+        self.field_belongs_to_project(&field, project_gid)
     }
 
     /// Opens the settings menu (UI tests drive this).

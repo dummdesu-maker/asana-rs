@@ -26,12 +26,12 @@ polish/docs.
 |---|---|---|
 | Format | `cargo fmt --check` | clean |
 | Lints | `cargo clippy --workspace --all-targets -- -D warnings` | clean |
-| Tests | `cargo test --workspace` | 103 passed, 0 failed |
+| Tests | `cargo test --workspace` | 104 passed, 0 failed |
 | Build | `cargo build -p asana-app` | clean |
 | CLI | `asana-rs --print-db-path` | resolves the cache path |
 | Docs | no citation of a deleted spec, no broken code span | clean |
 
-Suite split: 27 transport, 20 cache/optimistic/sync, 15 engine, 33 shell, 8 app
+Suite split: 27 transport, 20 cache/optimistic/sync, 15 engine, 34 shell, 8 app
 unit (4 ranking, 4 Inbox labels).
 
 ---
@@ -186,6 +186,16 @@ copy-paste section banners are gone.
 The container kind is stored with its gid; a My Tasks section move is refused
 before mutating; event drops warn and the channel is roomier; the suite gains
 echo, expired-token, Retry-After, palette-Enter and view-mode coverage.
+
+### Thirty-fifth pass — fields wait for their project
+
+Before a project's field settings were fetched, a field value with no matching
+definition was treated as belonging everywhere, so another project's field briefly
+appeared under the open project. Project grouping now requires a known
+definition that names the project (workspace-level definitions, which carry no
+project list, still apply everywhere); an unattributed field is hidden until its
+attribution arrives. The drawer's per-project rows and the list share the same
+rule.
 
 ### Thirty-fourth pass — faster start, settings and clear cache
 

@@ -1638,3 +1638,41 @@ fn the_settings_menu_offers_clearing_the_cache(cx: &mut TestAppContext) {
     })
     .expect("render the settings menu");
 }
+
+/// A field is only shown under the project that declares it, and not before its
+/// attribution is known.
+#[gpui_kit::test]
+fn fields_wait_for_their_project_attribution(cx: &mut TestAppContext) {
+    let (window, shell) = open_shell(cx, fake_core());
+
+    // Unknown until the definitions arrive: never shown under a project.
+    assert!(!shell.update(cx, |view, _| {
+        view.field_visible_for_project("Test", "p1")
+    }));
+
+    apply(
+        cx,
+        window,
+        &shell,
+        CoreEvent::CustomFieldsLoaded {
+            fields: vec![CustomFieldDefinition {
+                gid: "cf1".into(),
+                name: "Test".into(),
+                kind: Some("enum".into()),
+                options: vec![FieldOption {
+                    gid: "o1".into(),
+                    name: "A".into(),
+                    color: None,
+                }],
+                projects: vec!["p2".into()],
+            }],
+        },
+    );
+
+    assert!(!shell.update(cx, |view, _| {
+        view.field_visible_for_project("Test", "p1")
+    }));
+    assert!(shell.update(cx, |view, _| {
+        view.field_visible_for_project("Test", "p2")
+    }));
+}
