@@ -10,7 +10,7 @@ publish = false
 
 [workspace.dependencies]
 # Pinned exactly (SPEC4 section 1.2); the UI crates are wired in.
-gpui-kit = { version = "=0.11.0", features = ["component", "assets"] }
+gpui-kit = { version = "=0.11.0", features = ["component", "assets", "gpui-fast"] }
 asana-api = { path = "crates/asana-api" }
 asana-core = { path = "crates/asana-core" }
 # Optimised profile for UI benchmarks on machines without the Windows SDK

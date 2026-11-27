@@ -187,6 +187,16 @@ The container kind is stored with its gid; a My Tasks section move is refused
 before mutating; event drops warn and the channel is roomier; the suite gains
 echo, expired-token, Retry-After, palette-Enter and view-mode coverage.
 
+### Forty-ninth pass — the renderer was the scroll engine
+
+Instrumentation proved wheel events reach the shell (`Lines(0,-3)`), so delivery
+was never the problem. Reading the renderers showed why the panes ignored them:
+gpui-kit's default (gpui-pre) has no wheel-to-scroll-offset path at all — the
+`paint_scroll_listener` that applies deltas exists only in the `gpui-fast`
+renderer. Enabling `gpui-kit`'s `gpui-fast` feature gives the app that path
+alongside its retained-mode speedups; every earlier layout change was chasing a
+missing engine rather than a missing style.
+
 ### Forty-eighth pass — scroll areas that actually overflow
 
 Native `overflow_y_scroll` proved inert here: in this build the wheel is handled
