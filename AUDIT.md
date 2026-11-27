@@ -187,6 +187,14 @@ The container kind is stored with its gid; a My Tasks section move is refused
 before mutating; event drops warn and the channel is roomier; the suite gains
 echo, expired-token, Retry-After, palette-Enter and view-mode coverage.
 
+### Twenty-sixth pass — the label follows the move
+
+The move succeeded but the drawer's section label kept the old name for a
+non-active project: the label reads `project_sections`, and only the active
+container's detail was refreshed. Applying a section choice now updates that
+project's `current_section_gid` in place (for the active project too), so the
+dropdown reflects the move as soon as it happens.
+
 ### Twenty-fifth pass — sections of every project
 
 The Projects block showed `-` for a project that was not open, and the move

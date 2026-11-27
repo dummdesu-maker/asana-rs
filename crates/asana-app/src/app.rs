@@ -2741,6 +2741,13 @@ impl AppShell {
                 let Some(container) = self.active_container.clone() else {
                     return;
                 };
+                if let Some(info) = self
+                    .project_sections
+                    .iter_mut()
+                    .find(|info| info.project_gid == container)
+                {
+                    info.current_section_gid = Some(section_gid.clone());
+                }
                 self.send(CoreCommand::MoveTaskToSection {
                     container_gid: container,
                     task_gid,
@@ -2751,6 +2758,15 @@ impl AppShell {
                 project_gid,
                 section_gid,
             } => {
+                // Reflect the move immediately: the drawer's label reads from
+                // this list, not from the active container's detail.
+                if let Some(info) = self
+                    .project_sections
+                    .iter_mut()
+                    .find(|info| &info.project_gid == project_gid)
+                {
+                    info.current_section_gid = Some(section_gid.clone());
+                }
                 self.send(CoreCommand::MoveTaskToSection {
                     container_gid: project_gid.clone(),
                     task_gid,
