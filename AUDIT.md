@@ -26,12 +26,12 @@ polish/docs.
 |---|---|---|
 | Format | `cargo fmt --check` | clean |
 | Lints | `cargo clippy --workspace --all-targets -- -D warnings` | clean |
-| Tests | `cargo test --workspace` | 97 passed, 0 failed |
+| Tests | `cargo test --workspace` | 98 passed, 0 failed |
 | Build | `cargo build -p asana-app` | clean |
 | CLI | `asana-rs --print-db-path` | resolves the cache path |
 | Docs | no citation of a deleted spec, no broken code span | clean |
 
-Suite split: 27 transport, 18 cache/optimistic/sync, 15 engine, 29 shell, 8 app
+Suite split: 27 transport, 19 cache/optimistic/sync, 15 engine, 29 shell, 8 app
 unit (4 ranking, 4 Inbox labels).
 
 ---
@@ -186,6 +186,15 @@ copy-paste section banners are gone.
 The container kind is stored with its gid; a My Tasks section move is refused
 before mutating; event drops warn and the channel is roomier; the suite gains
 echo, expired-token, Retry-After, palette-Enter and view-mode coverage.
+
+### Twenty-second pass — no rubberbanding on field edits
+
+A field chip could flip new → old → new: a task fetch that raced a pending
+write cleared `sync_pending` and overwrote the optimistic `fields` column. The
+upsert now keeps `sync_pending` and the local fields while a write is in flight,
+settle clears pending *before* writing the server copy, and chips ignore clicks
+until the open task is no longer pending (a menu action is also refused then).
+Test: a stale fetch leaves the optimistic value and the pending flag intact.
 
 ### Twenty-first pass — true field attribution
 

@@ -1588,6 +1588,7 @@ impl AppShell {
                         &detail.gid,
                         &format!("drawer-{}", detail.gid),
                         field,
+                        detail.sync_pending,
                         cx,
                     )))
                     .into_any_element()
@@ -2117,7 +2118,15 @@ impl AppShell {
         let field_chips: Vec<AnyElement> = visible_fields
             .iter()
             .take(4)
-            .map(|field| self.field_chip_for(&task.gid, &format!("row-{}", task.gid), field, cx))
+            .map(|field| {
+                self.field_chip_for(
+                    &task.gid,
+                    &format!("row-{}", task.gid),
+                    field,
+                    task.sync_pending,
+                    cx,
+                )
+            })
             .collect();
         let extra_fields = visible_fields.len().saturating_sub(4);
         let selected = self.selected_task.as_deref() == Some(task.gid.as_str());
@@ -2322,6 +2331,7 @@ impl AppShell {
                         &detail.gid,
                         &format!("drawer-{}-{}", detail.gid, project_gid),
                         field,
+                        detail.sync_pending,
                         cx,
                     )))
                     .into_any_element()
@@ -2408,9 +2418,14 @@ impl AppShell {
         task_gid: &str,
         scope: &str,
         field: &FieldValue,
+        pending: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let chip = field_chip(field, scope);
+        // Until the server confirms the last change, another edit would race it.
+        if pending {
+            return chip.into_any_element();
+        }
         let Some(definition) = self.custom_fields.iter().find(|definition| {
             // Older cached rows have no field gid; the name still matches.
             definition.gid == field.gid || (field.gid.is_empty() && definition.name == field.name)
@@ -2618,6 +2633,17 @@ impl AppShell {
         let Some(menu) = self.field_menu.take() else {
             return;
         };
+        // One change at a time: the previous write must be confirmed first.
+        if self.selected_task.as_deref() == Some(menu.task_gid())
+            && self
+                .detail
+                .as_ref()
+                .map(|detail| detail.sync_pending)
+                .unwrap_or(false)
+        {
+            cx.notify();
+            return;
+        }
         let task_gid = menu.task_gid().to_string();
         match action.as_ref() {
             MenuAction::SetFieldOption(option_gid) => {
@@ -2913,7 +2939,15 @@ impl AppShell {
         let field_chips: Vec<AnyElement> = visible_fields
             .iter()
             .take(4)
-            .map(|field| self.field_chip_for(&task.gid, &format!("card-{}", task.gid), field, cx))
+            .map(|field| {
+                self.field_chip_for(
+                    &task.gid,
+                    &format!("card-{}", task.gid),
+                    field,
+                    task.sync_pending,
+                    cx,
+                )
+            })
             .collect();
         let extra_fields = visible_fields.len().saturating_sub(4);
 

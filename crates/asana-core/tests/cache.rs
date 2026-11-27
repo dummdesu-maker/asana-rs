@@ -585,3 +585,56 @@ fn task_rows_keep_custom_field_chips() {
     assert_eq!(detail.fields.len(), 2, "the drawer shows the same chips");
     assert_eq!(detail.fields[0].value, "High");
 }
+
+/// A fetch during a pending write must not clear the pending flag or overwrite
+/// the optimistic fields; only settle does.
+#[test]
+fn a_pending_task_keeps_its_optimistic_fields_through_a_fetch() {
+    let mut db = Db::open_in_memory().expect("open");
+    let stale = task_with_field("Low");
+    db.upsert_task(&stale).expect("seed");
+    db.set_task_pending("t1", true).expect("pending");
+    db.set_task_fields(
+        "t1",
+        &[asana_core::protocol::FieldValue {
+            gid: "cf1".into(),
+            name: "Priority".into(),
+            value: "High".into(),
+            color: Some("magenta".into()),
+        }],
+    )
+    .expect("optimistic fields");
+
+    // A fetch that still carries the old value.
+    db.upsert_task(&stale).expect("stale fetch");
+
+    let item = db.task_item("t1", Some("p1")).expect("item").expect("row");
+    assert!(item.sync_pending, "the fetch must not clear pending");
+    assert_eq!(
+        item.fields[0].value, "High",
+        "the optimistic value survives"
+    );
+
+    // Settle clears pending, then the server copy wins.
+    db.set_task_pending("t1", false).expect("settle");
+    db.upsert_task(&task_with_field("High")).expect("server");
+    let item = db.task_item("t1", Some("p1")).expect("item").expect("row");
+    assert!(!item.sync_pending);
+    assert_eq!(item.fields[0].value, "High");
+}
+
+fn task_with_field(value: &str) -> asana_api::Task {
+    serde_json::from_value(serde_json::json!({
+        "gid": "t1",
+        "name": "Task 1",
+        "completed": false,
+        "custom_fields": [{
+            "gid": "cf1",
+            "name": "Priority",
+            "type": "enum",
+            "display_value": value,
+            "enum_value": { "gid": "o2", "name": value, "color": "magenta" }
+        }]
+    }))
+    .expect("task fixture")
+}

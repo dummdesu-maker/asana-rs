@@ -438,9 +438,11 @@ impl Db {
                  notes_md = excluded.notes_md,
                  num_subtasks = excluded.num_subtasks,
                  modified_at = excluded.modified_at,
-                 sync_pending = 0,
+                 -- A fetch must not clear a pending write nor overwrite its
+                 -- optimistic fields: only settle or fail ends that state.
+                 sync_pending = tasks.sync_pending,
                  raw_json = excluded.raw_json,
-                 fields = excluded.fields",
+                 fields = CASE WHEN tasks.sync_pending = 1 THEN tasks.fields ELSE excluded.fields END",
             params![
                 task.gid,
                 task.parent.as_ref().map(|parent| parent.gid.clone()),

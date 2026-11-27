@@ -948,10 +948,12 @@ impl Engine {
     }
 
     fn settle(&mut self, op_id: u64, task_gid: &str, server: &asana_api::Task) {
+        // Clear pending first: while it is set the upsert keeps the local
+        // optimistic fields, which must not happen once the server confirmed.
+        let _ = self.db.set_task_pending(task_gid, false);
         if let Err(err) = self.db.upsert_task(server) {
             self.toast(ToastLevel::Error, format!("cache write failed: {err}"));
         }
-        let _ = self.db.set_task_pending(task_gid, false);
         self.queue.complete(op_id);
         if let (Some(modified_at), Some(container)) =
             (server.modified_at.as_deref(), self.container_gid())
