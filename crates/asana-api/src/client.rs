@@ -30,9 +30,9 @@ const MAX_RETRIES: u32 = 3;
 const MAX_PAGES: usize = 100;
 /// Page size requested from Asana.
 const PAGE_LIMIT: usize = 100;
-/// How much of a task list to load: ten pages, a thousand rows. A working set,
-/// not an export; walking a huge project stalls the whole sync.
-const MAX_TASK_PAGES: usize = 10;
+/// How much of a task list to load: five pages, five hundred rows. A working
+/// set for the view; walking a huge project stalls the whole sync.
+const MAX_TASK_PAGES: usize = 5;
 
 /// The kind of container a task is being listed or moved inside.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -673,9 +673,15 @@ impl AsanaClient {
             }
         }
 
-        Err(ApiError::Malformed {
-            message: format!("pagination exceeded {max_pages} pages"),
-        })
+        // The cap is a working-set limit, not a failure: return what we have.
+        // Erroring here made every large project's refresh fail outright.
+        tracing::debug!(
+            path,
+            pages = max_pages,
+            items = items.len(),
+            "pagination truncated at the page cap"
+        );
+        Ok(items)
     }
 
     /// Sends one request, applying rate limiting, retries and error mapping.

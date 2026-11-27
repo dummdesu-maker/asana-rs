@@ -187,6 +187,19 @@ The container kind is stored with its gid; a My Tasks section move is refused
 before mutating; event drops warn and the channel is roomier; the suite gains
 echo, expired-token, Retry-After, palette-Enter and view-mode coverage.
 
+### Forty-first pass — truncate instead of failing, collapse the tail
+
+The bounded paginator returned `Malformed: pagination exceeded 10 pages` when
+more pages remained, so every refresh of a large project failed outright (the log
+shows `could not refresh the view` after the cap). It now stops and returns the
+rows it has, logging the truncation; the cap is five pages (500 rows) and the
+inbox stays at one.
+
+The sidebar lists the six most recent projects (already ordered by
+`modified_at`) and folds the rest behind a **More projects (N)** row that expands
+to the full list and back, so a workspace with hundreds of projects cannot bury
+the ones in use.
+
 ### Fortieth pass — recent-first projects, bounded task lists
 
 Projects now carry their `modified_at` (schema v5 adds the column) and the

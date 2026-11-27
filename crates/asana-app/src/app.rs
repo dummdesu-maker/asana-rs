@@ -140,6 +140,8 @@ pub struct AppShell {
     first_sync_done: bool,
     /// The workspace's custom fields, with the options an edit can choose from.
     custom_fields: Vec<CustomFieldDefinition>,
+    /// Whether the sidebar shows every project or just the recent few.
+    show_all_projects: bool,
     /// Whether the core has decided about auth yet; until then the window shows
     /// the loading screen instead of flashing the PAT gate.
     auth_checked: bool,
@@ -266,6 +268,7 @@ impl AppShell {
             inbox_error: None,
             first_sync_done: false,
             custom_fields: Vec::new(),
+            show_all_projects: false,
             auth_checked: false,
             accounts: Vec::new(),
             current_account: None,
@@ -2087,8 +2090,15 @@ impl AppShell {
 
         let unread = self.inbox_unread;
 
-        let projects: Vec<SidebarMenuItem> = self
-            .projects
+        // The projects you actually use first; the long tail collapses under
+        // one row so a workspace with hundreds cannot bury the sidebar.
+        let recent_limit = 6.min(self.projects.len());
+        let shown = if self.show_all_projects {
+            self.projects.len()
+        } else {
+            recent_limit
+        };
+        let mut projects: Vec<SidebarMenuItem> = self.projects[..shown]
             .iter()
             .map(|project| {
                 let gid = project.gid.clone();
@@ -2102,6 +2112,37 @@ impl AppShell {
                     )
             })
             .collect();
+        if self.projects.len() > recent_limit {
+            projects.push(
+                sidebar_item(if self.show_all_projects {
+                    "Show fewer projects".to_string()
+                } else {
+                    format!("More projects ({})", self.projects.len() - recent_limit)
+                })
+                .icon(if self.show_all_projects {
+                    IconName::ChevronUp
+                } else {
+                    IconName::ChevronDown
+                })
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.show_all_projects = !this.show_all_projects;
+                    cx.notify();
+                })),
+            );
+        }
+        if self.show_all_projects {
+            projects.extend(self.projects[recent_limit..].iter().map(|project| {
+                let gid = project.gid.clone();
+                let active = !self.show_inbox
+                    && self.active_container.as_deref() == Some(project.gid.as_str());
+                sidebar_item(project.name.clone())
+                    .icon(IconName::Hash)
+                    .active(active)
+                    .on_click(
+                        cx.listener(move |this, _, _, cx| this.select_project(gid.clone(), cx)),
+                    )
+            }));
+        }
 
         let header_avatar = div()
             .w(px(26.))
