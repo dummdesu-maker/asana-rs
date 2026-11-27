@@ -187,6 +187,18 @@ The container kind is stored with its gid; a My Tasks section move is refused
 before mutating; event drops warn and the channel is roomier; the suite gains
 echo, expired-token, Retry-After, palette-Enter and view-mode coverage.
 
+### Forty-seventh pass — scroll handles, stamps, empty chips
+
+Scroll state in gpui lives in a `ScrollHandle`, not in the overflow style; the
+panes now hold handles in the shell and attach them with `track_scroll`, which is
+what actually moves the content on wheel input (drawer, inbox, list and each
+board column).
+
+Comments show their creation time beside the author. The drawer lists every field
+a project declares, including ones with no value yet, so an unset chip is visible
+instead of missing. The sidebar footer gets an explicit height and padding so the
+sync status and settings gear cannot be squeezed out.
+
 ### Forty-sixth pass — native scrolling, folded projects, rich notes
 
 The drawer, inbox, list and board columns used the component scrollbar wrapper,

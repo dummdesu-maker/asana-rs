@@ -145,6 +145,11 @@ pub struct AppShell {
     field_gid_by_name: std::collections::HashMap<String, String>,
     /// Whether the sidebar shows every project or just the recent few.
     show_all_projects: bool,
+    /// Native scroll handles: gpui keeps the scroll state in the handle.
+    drawer_scroll: ScrollHandle,
+    inbox_scroll: ScrollHandle,
+    list_scroll: ScrollHandle,
+    column_scrolls: std::collections::HashMap<String, ScrollHandle>,
     /// How many projects the expanded list and each board column show.
     project_limit: usize,
     board_card_limit: usize,
@@ -278,6 +283,10 @@ impl AppShell {
             field_by_gid: std::collections::HashMap::new(),
             field_gid_by_name: std::collections::HashMap::new(),
             show_all_projects: false,
+            drawer_scroll: ScrollHandle::new(),
+            inbox_scroll: ScrollHandle::new(),
+            list_scroll: ScrollHandle::new(),
+            column_scrolls: std::collections::HashMap::new(),
             project_limit: 60,
             board_card_limit: 60,
             inbox_row_limit: 60,
@@ -1584,7 +1593,29 @@ impl AppShell {
                             .flex_1()
                             .min_w(px(0.))
                             .gap_1()
-                            .child(Label::new(author).text_xs().text_color(muted))
+                            .child(
+                                h_flex()
+                                    .gap_2()
+                                    .items_center()
+                                    .child(Label::new(author).text_xs().text_color(muted))
+                                    .children(
+                                        story
+                                            .created_at
+                                            .as_deref()
+                                            .and_then(|raw| DateTime::parse_from_rfc3339(raw).ok())
+                                            .map(|instant| {
+                                                Label::new(
+                                                    instant
+                                                        .with_timezone(&Local)
+                                                        .format("%b %d, %H:%M")
+                                                        .to_string(),
+                                                )
+                                                .text_xs()
+                                                .text_color(muted)
+                                                .into_any_element()
+                                            }),
+                                    ),
+                            )
                             .child(TextView::markdown(
                                 format!("story-text-{}", story.gid),
                                 story.text_md.clone(),
@@ -1919,6 +1950,7 @@ impl AppShell {
                         .gap_3()
                         .p_4()
                         .overflow_y_scroll()
+                        .track_scroll(&self.drawer_scroll)
                         .child(header)
                         .child(title_area)
                         .child(div().h(px(1.)).bg(border))
@@ -2264,6 +2296,8 @@ impl AppShell {
                 SidebarFooter::new().child(
                     h_flex()
                         .w_full()
+                        .h(px(28.))
+                        .px_2()
                         .gap_2()
                         .items_center()
                         .child(div().w(px(6.)).h(px(6.)).rounded_full().bg(dot))
@@ -2543,11 +2577,31 @@ impl AppShell {
                 .map(|_| skeleton_field_row(cx.theme().muted))
                 .collect();
         }
-        detail
-            .fields
+        // Every field this project declares gets a row, even before it has a
+        // value: an empty chip is information ("not set" here).
+        let mut fields: Vec<FieldValue> = Vec::new();
+        for definition in &self.custom_fields {
+            if !(definition.projects.is_empty()
+                || definition.projects.iter().any(|gid| gid == project_gid))
+            {
+                continue;
+            }
+            let existing = detail.fields.iter().find(|field| {
+                field.gid == definition.gid
+                    || (field.gid.is_empty() && field.name == definition.name)
+            });
+            fields.push(existing.cloned().unwrap_or_else(|| FieldValue {
+                gid: definition.gid.clone(),
+                name: definition.name.clone(),
+                value: String::new(),
+                color: None,
+            }));
+            if fields.len() >= 6 {
+                break;
+            }
+        }
+        fields
             .iter()
-            .filter(|field| self.field_belongs_to_project(field, project_gid))
-            .take(6)
             .map(|field| {
                 h_flex()
                     .gap_3()
@@ -3356,6 +3410,11 @@ impl AppShell {
 
         // The column owns its vertical scroll: the board scrolls sideways, each
         // column scrolls its own cards.
+        let scroll = self
+            .column_scrolls
+            .entry(section_gid.clone())
+            .or_default()
+            .clone();
         let body_scroll = div()
             .id(ElementId::Name(
                 format!("column-scroll-{section_gid}").into(),
@@ -3363,6 +3422,7 @@ impl AppShell {
             .flex_1()
             .min_h(px(0.))
             .overflow_y_scroll()
+            .track_scroll(&scroll)
             .child(body);
 
         v_flex()
@@ -3554,6 +3614,7 @@ impl AppShell {
             .overflow_hidden()
             .py_2()
             .overflow_y_scroll()
+            .track_scroll(&self.list_scroll)
             .child(
                 v_virtual_list(
                     cx.entity(),
@@ -3947,6 +4008,7 @@ impl AppShell {
                     .flex_1()
                     .min_h(px(0.))
                     .overflow_y_scroll()
+                    .track_scroll(&self.inbox_scroll)
                     .child(
                         h_flex().justify_center().child(
                             v_flex()
