@@ -30,9 +30,9 @@ const MAX_RETRIES: u32 = 3;
 const MAX_PAGES: usize = 100;
 /// Page size requested from Asana.
 const PAGE_LIMIT: usize = 100;
-/// How much of a task list to load: five pages, five hundred rows. A working
-/// set for the view; walking a huge project stalls the whole sync.
-const MAX_TASK_PAGES: usize = 5;
+/// How much of a task list to load: two pages, two hundred rows. The rest can
+/// arrive later; walking a huge project stalls the whole sync.
+const MAX_TASK_PAGES: usize = 2;
 
 /// The kind of container a task is being listed or moved inside.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -187,6 +187,15 @@ The container kind is stored with its gid; a My Tasks section move is refused
 before mutating; event drops warn and the channel is roomier; the suite gains
 echo, expired-token, Retry-After, palette-Enter and view-mode coverage.
 
+### Forty-fifth pass — first paint before attribution
+
+Startup spent ~7 s in five serial task pages and another ~1.2 s fetching field
+settings *before* the first view was emitted. Task lists now cap at two pages
+(200 rows), and field attribution runs after `ViewTasksLoaded`, so the list paints
+as soon as sections + tasks are cached; chips fill in when `CustomFieldsLoaded`
+arrives. `let result = match …; result` was also collapsed so clippy's
+`let_and_return` stays quiet.
+
 ### Forty-fourth pass — batched Inbox
 
 Inbox rows are also rendered in batches of 60 with **Show N more**, matching the

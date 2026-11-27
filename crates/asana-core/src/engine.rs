@@ -1985,7 +1985,7 @@ impl Engine {
                 // Sections and tasks are independent; fetch them together.
                 let (sections_result, tasks_result) =
                     tokio::join!(client.sections(gid), client.project_tasks(gid));
-                let result = match sections_result {
+                match sections_result {
                     Ok(sections) => {
                         if let Err(err) = self.db.replace_sections(gid, &sections) {
                             self.toast(ToastLevel::Error, format!("cache write failed: {err}"));
@@ -2006,9 +2006,7 @@ impl Engine {
                         }
                     }
                     Err(error) => Err(error),
-                };
-                self.refresh_project_fields(&client, gid).await;
-                result
+                }
             }
             Container::UserTaskList { gid } => {
                 client.user_task_list_tasks(gid).await.map(|tasks| {
@@ -2029,7 +2027,10 @@ impl Engine {
                     tasks: self.current_tasks(),
                     from_cache: false,
                 });
+                // Field attribution is only needed for chips; it must not delay
+                // the first paint of the task list.
                 if let Container::Project { gid } = &container {
+                    self.refresh_project_fields(&client, gid).await;
                     self.establish_sync_token(&client, gid).await;
                 }
             }
