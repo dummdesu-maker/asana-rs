@@ -74,6 +74,15 @@ pub struct SectionSummary {
     pub position: i64,
 }
 
+/// One project the open task belongs to, with the sections to move it between.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectSections {
+    pub project_gid: String,
+    pub project_name: String,
+    pub current_section_gid: Option<String>,
+    pub sections: Vec<SectionSummary>,
+}
+
 /// Minimal project reference carried on task detail.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProjectRef {
@@ -334,6 +343,11 @@ pub enum CoreEvent {
         task_gid: String,
         temp_gid: Option<String>,
         story: StoryItem,
+    },
+    /// Sections of every project the open task belongs to.
+    ProjectSectionsLoaded {
+        task_gid: String,
+        projects: Vec<ProjectSections>,
     },
     /// The workspace's custom fields and the options each one allows.
     CustomFieldsLoaded {

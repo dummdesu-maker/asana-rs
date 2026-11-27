@@ -14,8 +14,8 @@ use crate::db::Db;
 use crate::optimistic::{EchoRegistry, InverseOp, OptimisticQueue};
 use crate::protocol::{
     CoreCommand, CoreEvent, CustomFieldDefinition, DueUpdate, FieldOption, FieldValue,
-    ProjectSummary, SearchTaskEntry, SectionSummary, TaskListItem, ToastLevel, UserSummary, ViewId,
-    ViewMode,
+    ProjectSections, ProjectSummary, SearchTaskEntry, SectionSummary, TaskListItem, ToastLevel,
+    UserSummary, ViewId, ViewMode,
 };
 use crate::sync::{DEFAULT_TOKEN_TTL, classify, needs_full_refresh, token_is_stale};
 
@@ -810,8 +810,22 @@ impl Engine {
             Err(_) => return,
         };
 
+        let mut memberships: Vec<(String, String, Option<String>)> = Vec::new();
         match client.task(&task_gid).await {
             Ok(task) => {
+                for membership in &task.memberships {
+                    let Some(project) = &membership.project else {
+                        continue;
+                    };
+                    memberships.push((
+                        project.gid.clone(),
+                        project.name.clone().unwrap_or_default(),
+                        membership
+                            .section
+                            .as_ref()
+                            .map(|section| section.gid.clone()),
+                    ));
+                }
                 if let Err(err) = self.db.upsert_task(&task) {
                     self.toast(ToastLevel::Error, format!("cache write failed: {err}"));
                 }
@@ -839,6 +853,35 @@ impl Engine {
             .unwrap_or_default()
         {
             self.refresh_project_fields(&client, &project_gid).await;
+        }
+
+        let mut project_sections: Vec<ProjectSections> = Vec::new();
+        for (project_gid, project_name, current_section_gid) in &memberships {
+            if let Ok(sections) = client.sections(project_gid).await {
+                project_sections.push(ProjectSections {
+                    project_gid: project_gid.clone(),
+                    project_name: project_name.clone(),
+                    current_section_gid: current_section_gid.clone(),
+                    sections: sections
+                        .iter()
+                        .enumerate()
+                        .map(|(index, section)| SectionSummary {
+                            gid: section.gid.clone(),
+                            name: section
+                                .name
+                                .clone()
+                                .unwrap_or_else(|| "Untitled section".to_string()),
+                            position: index as i64,
+                        })
+                        .collect(),
+                });
+            }
+        }
+        if !project_sections.is_empty() {
+            self.emit(CoreEvent::ProjectSectionsLoaded {
+                task_gid: task_gid.clone(),
+                projects: project_sections,
+            });
         }
 
         let subtasks = match client.subtasks(&task_gid).await {
@@ -1229,10 +1272,9 @@ impl Engine {
         task_gid: String,
         target_section_gid: String,
     ) {
-        // My Tasks has no sections, so the request would be rejected after the
-        // optimistic write and force a visible rollback. Say no up front.
-        let target_project = match &self.container {
-            Some(Container::Project { gid }) => gid.clone(),
+        // The section may belong to any project the task is in, not just the open
+        // one; only My Tasks is impossible, because it has no sections.
+        match &self.container {
             Some(Container::UserTaskList { .. }) => {
                 self.toast(
                     ToastLevel::Warning,
@@ -1241,7 +1283,8 @@ impl Engine {
                 return;
             }
             None => return,
-        };
+            Some(Container::Project { .. }) => {}
+        }
 
         let previous = self.db.membership(&task_gid, &container_gid).ok().flatten();
         let inverse = InverseOp::RestoreMembership {
@@ -1292,7 +1335,7 @@ impl Engine {
                 &task_gid,
                 ContainerKind::Project,
                 &container_gid,
-                &target_project,
+                &container_gid,
                 &target_section_gid,
             )
             .await

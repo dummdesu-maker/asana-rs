@@ -1483,3 +1483,68 @@ fn the_drawer_groups_fields_by_project(cx: &mut TestAppContext) {
     })
     .expect("render the grouped projects");
 }
+
+/// A non-active project in the drawer offers its own sections.
+#[gpui_kit::test]
+fn a_second_project_offers_its_sections(cx: &mut TestAppContext) {
+    let (window, shell) = open_shell(cx, fake_core());
+    shell.update(cx, |view, _| view.request_task("t1".into()));
+    let mut task = detail("t1", "Task 1");
+    task.projects = vec![
+        asana_core::ProjectRef {
+            gid: "p1".into(),
+            name: "Marco's first project".into(),
+        },
+        asana_core::ProjectRef {
+            gid: "p2".into(),
+            name: "Test".into(),
+        },
+    ];
+    apply(
+        cx,
+        window,
+        &shell,
+        CoreEvent::TaskDetailLoaded {
+            requested_gid: "t1".into(),
+            task,
+            subtasks: Vec::new(),
+            stories: Vec::new(),
+        },
+    );
+    apply(
+        cx,
+        window,
+        &shell,
+        CoreEvent::ProjectSectionsLoaded {
+            task_gid: "t1".into(),
+            projects: vec![asana_core::ProjectSections {
+                project_gid: "p2".into(),
+                project_name: "Test".into(),
+                current_section_gid: Some("s9".into()),
+                sections: vec![
+                    SectionSummary {
+                        gid: "s9".into(),
+                        name: "Backlogs".into(),
+                        position: 0,
+                    },
+                    SectionSummary {
+                        gid: "s10".into(),
+                        name: "Doing".into(),
+                        position: 1,
+                    },
+                ],
+            }],
+        },
+    );
+
+    shell.update(cx, |view, cx| {
+        view.open_project_section_menu("t1", "p2", cx)
+    });
+    assert!(shell.update(cx, |view, _| view.field_dropdown_open()));
+
+    cx.update_window(window.into(), |_, window, cx| {
+        shell.update(cx, |_view, cx| cx.notify());
+        window.refresh();
+    })
+    .expect("render the second project's section menu");
+}

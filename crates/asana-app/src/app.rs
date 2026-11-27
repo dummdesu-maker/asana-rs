@@ -11,8 +11,8 @@ use chrono::{DateTime, Local, NaiveDate, Timelike};
 
 use asana_core::{
     CoreCommand, CoreEvent, CoreHandle, CustomFieldDefinition, DueUpdate, FieldValue, InboxItem,
-    ProjectSummary, SearchTaskEntry, SectionSummary, StoryItem, TaskDetail, TaskListItem,
-    ToastLevel, UserSummary, ViewMode, WorkspaceSummary,
+    ProjectSections, ProjectSummary, SearchTaskEntry, SectionSummary, StoryItem, TaskDetail,
+    TaskListItem, ToastLevel, UserSummary, ViewMode, WorkspaceSummary,
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::component::WindowExt as _;
@@ -138,6 +138,8 @@ pub struct AppShell {
     inbox_error: Option<String>,
     /// The workspace's custom fields, with the options an edit can choose from.
     custom_fields: Vec<CustomFieldDefinition>,
+    /// Sections of every project the open task belongs to.
+    project_sections: Vec<ProjectSections>,
     /// The open dropdown menu, and where the click landed.
     field_menu: Option<OptionMenu>,
     /// Set when a menu action ran: its click must not reach the row or reopen a
@@ -255,6 +257,7 @@ impl AppShell {
             inbox_unread: 0,
             inbox_error: None,
             custom_fields: Vec::new(),
+            project_sections: Vec::new(),
             field_menu: None,
             suppress_click_until: None,
             collapsed_projects: Vec::new(),
@@ -621,6 +624,11 @@ impl AppShell {
             CoreEvent::CustomFieldsLoaded { fields } => {
                 self.custom_fields = fields;
             }
+            CoreEvent::ProjectSectionsLoaded { task_gid, projects } => {
+                if self.selected_task.as_deref() == Some(task_gid.as_str()) {
+                    self.project_sections = projects;
+                }
+            }
             CoreEvent::InboxLoaded {
                 items,
                 unread,
@@ -978,6 +986,7 @@ impl AppShell {
         self.detail = None;
         self.subtasks.clear();
         self.stories.clear();
+        self.project_sections.clear();
         self.send(CoreCommand::SelectTask {
             requested_gid: task_gid.clone(),
             task_gid,
@@ -1639,7 +1648,35 @@ impl AppShell {
                 } else {
                     "-".to_string()
                 };
-                let section_control = if is_active {
+                let project_info = self
+                    .project_sections
+                    .iter()
+                    .find(|info| info.project_gid == project.gid);
+                let section_name = project_info
+                    .and_then(|info| {
+                        info.sections
+                            .iter()
+                            .find(|section| Some(&section.gid) == info.current_section_gid.as_ref())
+                            .map(|section| section.name.clone())
+                    })
+                    .unwrap_or(section_name);
+                let section_control = if project_info
+                    .map(|info| !info.sections.is_empty())
+                    .unwrap_or(false)
+                {
+                    self.with_menu(
+                        &format!("project-section-{}", project.gid),
+                        MenuKind::ProjectSection {
+                            task_gid: detail.gid.clone(),
+                            project_gid: project.gid.clone(),
+                        },
+                        cx,
+                        Label::new(section_name)
+                            .text_xs()
+                            .text_color(muted)
+                            .into_any_element(),
+                    )
+                } else if is_active {
                     self.with_menu(
                         &format!("project-section-{}", project.gid),
                         MenuKind::Section {
@@ -2533,6 +2570,29 @@ impl AppShell {
                     ));
                 }
             }
+            MenuKind::ProjectSection { project_gid, .. } => {
+                if let Some(info) = self
+                    .project_sections
+                    .iter()
+                    .find(|info| &info.project_gid == project_gid)
+                {
+                    for section in &info.sections {
+                        let selected =
+                            info.current_section_gid.as_deref() == Some(section.gid.as_str());
+                        items.push(self.menu_item(
+                            format!("psec-{}-{}", info.project_gid, section.gid),
+                            section.name.clone(),
+                            None,
+                            selected,
+                            MenuAction::MoveToProjectSection {
+                                project_gid: info.project_gid.clone(),
+                                section_gid: section.gid.clone(),
+                            },
+                            cx,
+                        ));
+                    }
+                }
+            }
             MenuKind::Assignee { .. } => {
                 let current = task.and_then(|task| task.assignee_name.clone());
                 items.push(self.menu_item(
@@ -2687,6 +2747,16 @@ impl AppShell {
                     target_section_gid: section_gid.clone(),
                 });
             }
+            MenuAction::MoveToProjectSection {
+                project_gid,
+                section_gid,
+            } => {
+                self.send(CoreCommand::MoveTaskToSection {
+                    container_gid: project_gid.clone(),
+                    task_gid,
+                    target_section_gid: section_gid.clone(),
+                });
+            }
             MenuAction::Assign(gid) => {
                 self.send(CoreCommand::UpdateTask {
                     task_gid,
@@ -2777,6 +2847,24 @@ impl AppShell {
             MenuKind::Field {
                 task_gid: task_gid.to_string(),
                 field_gid: field_gid.to_string(),
+            },
+            Point::default(),
+        ));
+        cx.notify();
+    }
+
+    /// Opens one project's section menu (UI tests drive this).
+    #[doc(hidden)]
+    pub fn open_project_section_menu(
+        &mut self,
+        task_gid: &str,
+        project_gid: &str,
+        cx: &mut Context<Self>,
+    ) {
+        self.field_menu = Some(OptionMenu::new(
+            MenuKind::ProjectSection {
+                task_gid: task_gid.to_string(),
+                project_gid: project_gid.to_string(),
             },
             Point::default(),
         ));
@@ -4088,10 +4176,23 @@ fn sidebar_item(label: impl Into<SharedString>) -> SidebarMenuItem {
 /// What the open dropdown lists.
 #[derive(Clone)]
 enum MenuKind {
-    Field { task_gid: String, field_gid: String },
-    Section { task_gid: String },
-    Assignee { task_gid: String },
-    Due { task_gid: String },
+    Field {
+        task_gid: String,
+        field_gid: String,
+    },
+    Section {
+        task_gid: String,
+    },
+    ProjectSection {
+        task_gid: String,
+        project_gid: String,
+    },
+    Assignee {
+        task_gid: String,
+    },
+    Due {
+        task_gid: String,
+    },
 }
 
 /// The open dropdown and where it was opened.
@@ -4109,6 +4210,7 @@ impl OptionMenu {
         match &self.kind {
             MenuKind::Field { task_gid, .. }
             | MenuKind::Section { task_gid }
+            | MenuKind::ProjectSection { task_gid, .. }
             | MenuKind::Assignee { task_gid }
             | MenuKind::Due { task_gid } => task_gid,
         }
@@ -4119,6 +4221,10 @@ impl OptionMenu {
 enum MenuAction {
     SetFieldOption(String),
     MoveToSection(String),
+    MoveToProjectSection {
+        project_gid: String,
+        section_gid: String,
+    },
     Assign(Option<String>),
     SetDue(DueUpdate),
 }

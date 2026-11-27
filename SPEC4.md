@@ -489,8 +489,9 @@ calendar (formatted `%Y-%m-%d`), and a caret beside it opens the quick menu
 as the custom fields: Unassigned plus the workspace users, and the project's
 sections with the current one checked. Below the property rows, a **Projects**
 section lists each project the task belongs to as a collapsible group: chevron,
-coloured square, name, and the project's section (the active project's section is
-the menu, others show their known name or "-"), and the open group lists the
+coloured square, name, and the project's own section dropdown (the detail load
+fetches the sections of every project the task belongs to, and a move targets that
+project even when it is not open), and the open group lists the
 custom fields that project declares, editable in place. Attribution comes from
 `GET /projects/{gid}/custom_field_settings`; a definition with no project list is
 shown under every project. The header has no title text: it leads
@@ -591,8 +592,8 @@ and view mode.
 ## 6. Acceptance gates
 
 These are the checks that must pass before a milestone is called done. They
-describe the current, runnable suite (98 tests: 27 transport, 19
-cache/optimistic/sync, 15 engine, 29 shell, 8 app unit — 4 ranking and 4 Inbox
+describe the current, runnable suite (99 tests: 27 transport, 19
+cache/optimistic/sync, 15 engine, 30 shell, 8 app unit — 4 ranking and 4 Inbox
 labels), not an aspiration.
 
 **Milestone 1 - transport.**

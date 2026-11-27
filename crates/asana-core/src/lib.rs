@@ -25,8 +25,8 @@ pub use engine::{Container, CoreError, CoreHandle, Engine, EngineConfig, spawn};
 pub use optimistic::{EchoRegistry, InverseOp, OptimisticQueue};
 pub use protocol::{
     CoreCommand, CoreEvent, CustomFieldDefinition, DueUpdate, FieldOption, FieldValue, InboxItem,
-    ProjectRef, ProjectSummary, SearchTaskEntry, SectionSummary, StoryItem, TaskDetail,
-    TaskListItem, ToastLevel, UserSummary, ViewId, ViewMode, WorkspaceSummary,
+    ProjectRef, ProjectSections, ProjectSummary, SearchTaskEntry, SectionSummary, StoryItem,
+    TaskDetail, TaskListItem, ToastLevel, UserSummary, ViewId, ViewMode, WorkspaceSummary,
 };
 pub use sync::{DeltaEvents, classify, needs_full_refresh, token_is_stale};
 
