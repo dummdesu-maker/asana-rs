@@ -187,6 +187,16 @@ The container kind is stored with its gid; a My Tasks section move is refused
 before mutating; event drops warn and the channel is roomier; the suite gains
 echo, expired-token, Retry-After, palette-Enter and view-mode coverage.
 
+### Forty-eighth pass — scroll areas that actually overflow
+
+Native `overflow_y_scroll` proved inert here: in this build the wheel is handled
+by gpui-base's `ScrollBounce`, which the component scrollbar wrapper provides. The
+reason even that wrapper did not move was content sizing — the scrolled element
+kept `h_full`/`size_full`, so the wrapper's content could never exceed the
+viewport, and per-column wrappers shared one caller id. Panes are back on the
+component wrapper; the board keeps one scroll area for both axes with
+auto-height columns instead of nested per-column scroll areas.
+
 ### Forty-seventh pass — scroll handles, stamps, empty chips
 
 Scroll state in gpui lives in a `ScrollHandle`, not in the overflow style; the
