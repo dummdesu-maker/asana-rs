@@ -15,6 +15,7 @@ use asana_core::{
     StoryItem, TaskDetail, TaskListItem, ToastLevel, UserSummary, ViewMode, WorkspaceSummary,
 };
 use gpui_kit::assets::IconName;
+use gpui_kit::base::VirtualListScrollHandle;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::{
     ActiveTheme as _, Icon,
@@ -143,6 +144,13 @@ pub struct AppShell {
     /// gid -> definition and name -> gid: a chip lookup must not scan 300+.
     field_by_gid: std::collections::HashMap<String, CustomFieldDefinition>,
     field_gid_by_name: std::collections::HashMap<String, String>,
+    /// Native scroll handles: with the fast renderer, a tracked overflow
+    /// element is what actually moves on the wheel.
+    drawer_scroll: ScrollHandle,
+    inbox_scroll: ScrollHandle,
+    list_scroll: VirtualListScrollHandle,
+    /// Native scroll handles: with the fast renderer, a tracked overflow
+    /// element is what actually moves on the wheel.
     /// Whether the sidebar shows every project or just the recent few.
     show_all_projects: bool,
     /// Native scroll handles: gpui keeps the scroll state in the handle.
@@ -279,6 +287,9 @@ impl AppShell {
             field_by_gid: std::collections::HashMap::new(),
             field_gid_by_name: std::collections::HashMap::new(),
             show_all_projects: false,
+            drawer_scroll: ScrollHandle::new(),
+            inbox_scroll: ScrollHandle::new(),
+            list_scroll: VirtualListScrollHandle::new(),
             project_limit: 60,
             board_card_limit: 60,
             inbox_row_limit: 60,
@@ -1941,7 +1952,8 @@ impl AppShell {
                         .h_full()
                         .gap_3()
                         .p_4()
-                        .overflow_y_scrollbar()
+                        .overflow_y_scroll()
+                        .track_scroll(&self.drawer_scroll)
                         .child(header)
                         .child(title_area)
                         .child(div().h(px(1.)).bg(border))
@@ -3590,7 +3602,6 @@ impl AppShell {
             .size_full()
             .overflow_hidden()
             .py_2()
-            .overflow_y_scrollbar()
             .child(
                 v_virtual_list(
                     cx.entity(),
@@ -3602,6 +3613,7 @@ impl AppShell {
                             .collect::<Vec<_>>()
                     },
                 )
+                .track_scroll(&self.list_scroll)
                 .size_full(),
             )
             .into_any_element()
@@ -3983,7 +3995,8 @@ impl AppShell {
                     .id(ElementId::Name("inbox-scroll".into()))
                     .flex_1()
                     .min_h(px(0.))
-                    .overflow_y_scrollbar()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.inbox_scroll)
                     .child(
                         h_flex().justify_center().child(
                             v_flex()

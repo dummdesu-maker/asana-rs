@@ -187,6 +187,19 @@ The container kind is stored with its gid; a My Tasks section move is refused
 before mutating; event drops warn and the channel is roomier; the suite gains
 echo, expired-token, Retry-After, palette-Enter and view-mode coverage.
 
+### Fiftieth pass — tracked native scrolling, proven with real input
+
+The fast renderer alone was not enough: the component scrollbar wrapper claims
+the wheel through `ScrollBounce`, and its content could not always overflow, so
+nothing moved. The panes now use the renderer's own tracked-scroll path —
+`overflow_y_scroll()` plus a `ScrollHandle` — and the task list passes its
+`VirtualListScrollHandle` to the virtual list itself.
+
+`renderer selected fast=true` is logged at startup, and a scripted Win32 wheel
+over the live window moved the task list by 78 px per tick (eight ticks,
+`0 → -624px`), which is the first end-to-end confirmation that wheel input
+scrolls content in this build.
+
 ### Forty-ninth pass — the renderer was the scroll engine
 
 Instrumentation proved wheel events reach the shell (`Lines(0,-3)`), so delivery

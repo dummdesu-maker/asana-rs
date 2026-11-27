@@ -29,6 +29,7 @@ fn main() {
         )
         .init();
 
+    tracing::info!(fast = gpui_kit::GPUI_FAST, "renderer selected");
     let started = Instant::now();
     let db_path = db_path.unwrap_or_else(asana_core::default_db_path);
     if print_db_path {
