@@ -140,8 +140,9 @@ pub struct AppShell {
     custom_fields: Vec<CustomFieldDefinition>,
     /// The open dropdown menu, and where the click landed.
     field_menu: Option<OptionMenu>,
-    /// Set when a menu action ran: its click must not also open the drawer.
-    suppress_row_click: bool,
+    /// Set when a menu action ran: its click must not reach the row or reopen a
+    /// menu. Timed, because a one-shot flag could swallow a later real click.
+    suppress_click_until: Option<Instant>,
     /// Projects whose field list the drawer has collapsed.
     collapsed_projects: Vec<String>,
     /// The calendar under the drawer's due row.
@@ -255,7 +256,7 @@ impl AppShell {
             inbox_error: None,
             custom_fields: Vec::new(),
             field_menu: None,
-            suppress_row_click: false,
+            suppress_click_until: None,
             collapsed_projects: Vec::new(),
             date_picker: None,
             _date_subscription: None,
@@ -2178,7 +2179,7 @@ impl AppShell {
             move |this, _, window, cx| {
                 // The chip's mouse-down already opened a dropdown, or the click
                 // belongs to a menu that just closed.
-                if this.field_menu.is_some() || std::mem::take(&mut this.suppress_row_click) {
+                if this.field_menu.is_some() || this.click_suppressed() {
                     return;
                 }
                 this.open_task(gid.clone(), window, cx);
@@ -2395,6 +2396,13 @@ impl AppShell {
         self.date_picker = Some(picker);
         self._date_subscription = Some(subscription);
     }
+    /// Whether a click that just closed a menu is still being dispatched.
+    fn click_suppressed(&self) -> bool {
+        self.suppress_click_until
+            .map(|at| at.elapsed() < std::time::Duration::from_millis(250))
+            .unwrap_or(false)
+    }
+
     /// Whether a field is declared in the project being viewed.
     fn field_in_view(&self, field: &FieldValue) -> bool {
         let Some(container) = self.active_container.as_deref() else {
@@ -2467,6 +2475,9 @@ impl AppShell {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                    if this.click_suppressed() {
+                        return;
+                    }
                     this.field_menu = Some(OptionMenu::new(kind.clone(), event.position));
                     cx.notify();
                 }),
@@ -2627,9 +2638,12 @@ impl AppShell {
                     .h(px(12.))
                     .into_any_element()
             }))
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.apply_menu_action(action.clone(), cx);
-            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, _, cx| {
+                    this.apply_menu_action(action.clone(), cx);
+                }),
+            )
             .into_any_element()
     }
 
@@ -2637,8 +2651,8 @@ impl AppShell {
         let Some(menu) = self.field_menu.take() else {
             return;
         };
-        // The click belongs to this menu, not to the row that opened it.
-        self.suppress_row_click = true;
+        // The click belongs to this menu, not to the row or trigger under it.
+        self.suppress_click_until = Some(Instant::now());
         // One change at a time: the previous write must be confirmed first.
         if self.selected_task.as_deref() == Some(menu.task_gid())
             && self
@@ -2706,10 +2720,14 @@ impl AppShell {
                         .id(ElementId::Name("field-menu-backdrop".into()))
                         .w(size.width)
                         .h(size.height)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.field_menu = None;
-                            cx.notify();
-                        })),
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _, _, cx| {
+                                this.field_menu = None;
+                                this.suppress_click_until = Some(Instant::now());
+                                cx.notify();
+                            }),
+                        ),
                 ),
             )
             .into_any_element(),
@@ -3044,7 +3062,7 @@ impl AppShell {
             cx.listener(|this, _, _, _| this.claim_drawer_press()),
         )
         .on_click(cx.listener(move |this, _, window, cx| {
-            if this.field_menu.is_some() || std::mem::take(&mut this.suppress_row_click) {
+            if this.field_menu.is_some() || this.click_suppressed() {
                 return;
             }
             this.open_task(open_gid.clone(), window, cx);

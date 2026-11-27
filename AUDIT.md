@@ -187,6 +187,16 @@ The container kind is stored with its gid; a My Tasks section move is refused
 before mutating; event drops warn and the channel is roomier; the suite gains
 echo, expired-token, Retry-After, palette-Enter and view-mode coverage.
 
+### Twenty-fourth pass — a timed click window
+
+The one-shot `suppress_row_click` fixed the fall-through but could swallow the
+next genuine click if a menu action's click never reached the row, which read as
+"click a task and nothing happens". It is now a 250 ms window (`Instant`), set
+whenever a menu applies or a backdrop dismisses; the row and card ignore clicks
+inside it and the chip triggers refuse to reopen the menu inside it. Menu rows
+also apply on mouse-down, so the overlay handles the press before anything under
+it, fixing the dropdown that jumped and lost the option.
+
 ### Twenty-third pass — menu clicks stop at the menu
 
 Choosing a section from the move menu also opened the drawer: the menu closed on
