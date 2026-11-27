@@ -1194,7 +1194,9 @@ impl Engine {
             let _ = self.db.set_task_name(&task_gid, name);
         }
         if let Some(notes) = &notes {
-            patch.notes = Some(notes.clone());
+            // Asana reads rich text from html_notes; sending raw Markdown as
+            // notes turned bullets and emphasis into plain text.
+            patch.html_notes = Some(crate::markdown::markdown_to_html(notes));
             let _ = self.db.set_task_notes(&task_gid, Some(notes), None);
         }
         if let Some(due) = &due {

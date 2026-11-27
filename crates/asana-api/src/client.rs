@@ -104,6 +104,8 @@ pub struct NewTask {
 pub struct TaskPatch {
     pub name: Option<String>,
     pub notes: Option<String>,
+    /// HTML body; Asana stores rich text here instead of in `notes`.
+    pub html_notes: Option<String>,
     pub completed: Option<bool>,
     pub due: Option<DueField>,
     /// `None` leaves the assignee alone; `Some(None)` unassigns.
@@ -130,6 +132,9 @@ impl TaskPatch {
         }
         if let Some(notes) = self.notes {
             data.insert("notes".to_string(), Value::String(notes));
+        }
+        if let Some(html_notes) = self.html_notes {
+            data.insert("html_notes".to_string(), Value::String(html_notes));
         }
         if let Some(completed) = self.completed {
             data.insert("completed".to_string(), Value::Bool(completed));

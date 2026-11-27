@@ -187,6 +187,17 @@ The container kind is stored with its gid; a My Tasks section move is refused
 before mutating; event drops warn and the channel is roomier; the suite gains
 echo, expired-token, Retry-After, palette-Enter and view-mode coverage.
 
+### Forty-sixth pass — native scrolling, folded projects, rich notes
+
+The drawer, inbox, list and board columns used the component scrollbar wrapper,
+which did not receive the wheel on Windows; they now use gpui's native
+`overflow_y_scroll()` with explicit ids, so the wheel scrolls the pane itself.
+
+A task's non-active project groups start collapsed when a project is open (My
+Tasks leaves them alone). Saving the description now converts the drawer's
+Markdown to `html_notes`, so bullets and emphasis survive the round trip instead
+of becoming plain text in Asana.
+
 ### Forty-fifth pass — first paint before attribution
 
 Startup spent ~7 s in five serial task pages and another ~1.2 s fetching field

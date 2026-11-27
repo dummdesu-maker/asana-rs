@@ -642,6 +642,21 @@ impl AppShell {
                     self.title_edit = None;
                     self.notes_edit = None;
                 }
+                // Only the project being viewed starts unfolded; the task's
+                // other projects stay tucked away until asked for. With no open
+                // project (My Tasks) there is nothing to unfold against.
+                if let Some(active) = self.active_container.clone() {
+                    for project in &task.projects {
+                        if project.gid != active
+                            && !self
+                                .collapsed_projects
+                                .iter()
+                                .any(|gid| gid == &project.gid)
+                        {
+                            self.collapsed_projects.push(project.gid.clone());
+                        }
+                    }
+                }
                 self.detail = Some(task);
                 self.subtasks = subtasks;
                 self.stories = stories;
@@ -1903,7 +1918,7 @@ impl AppShell {
                         .h_full()
                         .gap_3()
                         .p_4()
-                        .overflow_y_scrollbar()
+                        .overflow_y_scroll()
                         .child(header)
                         .child(title_area)
                         .child(div().h(px(1.)).bg(border))
@@ -3347,7 +3362,7 @@ impl AppShell {
             ))
             .flex_1()
             .min_h(px(0.))
-            .overflow_y_scrollbar()
+            .overflow_y_scroll()
             .child(body);
 
         v_flex()
@@ -3533,10 +3548,12 @@ impl AppShell {
 
         let row_sizes = self.row_sizes.clone();
         div()
+            .id(ElementId::Name("list-scroll".into()))
             .flex_1()
             .size_full()
             .overflow_hidden()
             .py_2()
+            .overflow_y_scroll()
             .child(
                 v_virtual_list(
                     cx.entity(),
@@ -3925,16 +3942,21 @@ impl AppShell {
             .children(banner)
             .child(toolbar)
             .child(
-                div().flex_1().min_h(px(0.)).overflow_y_scrollbar().child(
-                    h_flex().justify_center().child(
-                        v_flex()
-                            .w_full()
-                            .max_w(px(760.))
-                            .px_6()
-                            .py_2()
-                            .children(rows),
+                div()
+                    .id(ElementId::Name("inbox-scroll".into()))
+                    .flex_1()
+                    .min_h(px(0.))
+                    .overflow_y_scroll()
+                    .child(
+                        h_flex().justify_center().child(
+                            v_flex()
+                                .w_full()
+                                .max_w(px(760.))
+                                .px_6()
+                                .py_2()
+                                .children(rows),
+                        ),
                     ),
-                ),
             )
             .into_any_element()
     }
