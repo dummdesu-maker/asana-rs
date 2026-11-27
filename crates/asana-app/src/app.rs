@@ -10,9 +10,9 @@ use std::time::Instant;
 use chrono::{DateTime, Local, NaiveDate, Timelike};
 
 use asana_core::{
-    CoreCommand, CoreEvent, CoreHandle, CustomFieldDefinition, DueUpdate, FieldValue, InboxItem,
-    ProjectSections, ProjectSummary, SearchTaskEntry, SectionSummary, StoryItem, TaskDetail,
-    TaskListItem, ToastLevel, UserSummary, ViewMode, WorkspaceSummary,
+    AccountSummary, CoreCommand, CoreEvent, CoreHandle, CustomFieldDefinition, DueUpdate,
+    FieldValue, InboxItem, ProjectSections, ProjectSummary, SearchTaskEntry, SectionSummary,
+    StoryItem, TaskDetail, TaskListItem, ToastLevel, UserSummary, ViewMode, WorkspaceSummary,
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::component::WindowExt as _;
@@ -140,6 +140,9 @@ pub struct AppShell {
     first_sync_done: bool,
     /// The workspace's custom fields, with the options an edit can choose from.
     custom_fields: Vec<CustomFieldDefinition>,
+    /// Saved accounts for the settings switcher, and which one is current.
+    accounts: Vec<AccountSummary>,
+    current_account: Option<String>,
     /// Sections of every project the open task belongs to.
     project_sections: Vec<ProjectSections>,
     /// The open dropdown menu, and where the click landed.
@@ -260,6 +263,8 @@ impl AppShell {
             inbox_error: None,
             first_sync_done: false,
             custom_fields: Vec::new(),
+            accounts: Vec::new(),
+            current_account: None,
             project_sections: Vec::new(),
             field_menu: None,
             suppress_click_until: None,
@@ -629,6 +634,10 @@ impl AppShell {
             }
             CoreEvent::CustomFieldsLoaded { fields } => {
                 self.custom_fields = fields;
+            }
+            CoreEvent::AccountsChanged { accounts, current } => {
+                self.accounts = accounts;
+                self.current_account = current;
             }
             CoreEvent::ProjectSectionsLoaded { task_gid, projects } => {
                 if self.selected_task.as_deref() == Some(task_gid.as_str()) {
@@ -2717,6 +2726,33 @@ impl AppShell {
                 }
             }
             MenuKind::Settings => {
+                for account in &self.accounts {
+                    let selected = self.current_account.as_deref() == Some(account.gid.as_str());
+                    items.push(self.menu_item(
+                        format!("account-{}", account.gid),
+                        account.name.clone(),
+                        None,
+                        selected,
+                        MenuAction::SwitchAccount(account.gid.clone()),
+                        cx,
+                    ));
+                }
+                items.push(self.menu_item(
+                    "add-account".to_string(),
+                    "Add account".to_string(),
+                    None,
+                    false,
+                    MenuAction::AddAccount,
+                    cx,
+                ));
+                items.push(self.menu_item(
+                    "sign-out".to_string(),
+                    "Sign out".to_string(),
+                    None,
+                    false,
+                    MenuAction::SignOut,
+                    cx,
+                ));
                 items.push(self.menu_item(
                     "clear-cache".to_string(),
                     "Clear cache".to_string(),
@@ -2909,6 +2945,15 @@ impl AppShell {
             MenuAction::ClearCache => {
                 self.send(CoreCommand::ClearCache);
             }
+            MenuAction::SwitchAccount(gid) => {
+                self.send(CoreCommand::SwitchAccount { gid: gid.clone() });
+            }
+            MenuAction::AddAccount => {
+                self.send(CoreCommand::AddAccount);
+            }
+            MenuAction::SignOut => {
+                self.send(CoreCommand::SignOut);
+            }
             MenuAction::Assign(gid) => {
                 self.send(CoreCommand::UpdateTask {
                     task_gid,
@@ -3003,6 +3048,12 @@ impl AppShell {
             Point::default(),
         ));
         cx.notify();
+    }
+
+    /// Number of accounts in the settings switcher (UI tests drive this).
+    #[doc(hidden)]
+    pub fn account_count(&self) -> usize {
+        self.accounts.len()
     }
 
     /// Whether a named field belongs to one project (UI tests drive this).
@@ -4517,6 +4568,9 @@ enum MenuAction {
     Assign(Option<String>),
     SetDue(DueUpdate),
     ClearCache,
+    SwitchAccount(String),
+    AddAccount,
+    SignOut,
 }
 
 /// How a due date reads and how it is coloured.

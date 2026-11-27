@@ -26,12 +26,12 @@ polish/docs.
 |---|---|---|
 | Format | `cargo fmt --check` | clean |
 | Lints | `cargo clippy --workspace --all-targets -- -D warnings` | clean |
-| Tests | `cargo test --workspace` | 104 passed, 0 failed |
+| Tests | `cargo test --workspace` | 105 passed, 0 failed |
 | Build | `cargo build -p asana-app` | clean |
 | CLI | `asana-rs --print-db-path` | resolves the cache path |
 | Docs | no citation of a deleted spec, no broken code span | clean |
 
-Suite split: 27 transport, 20 cache/optimistic/sync, 15 engine, 34 shell, 8 app
+Suite split: 27 transport, 20 cache/optimistic/sync, 15 engine, 35 shell, 8 app
 unit (4 ranking, 4 Inbox labels).
 
 ---
@@ -186,6 +186,20 @@ copy-paste section banners are gone.
 The container kind is stored with its gid; a My Tasks section move is refused
 before mutating; event drops warn and the channel is roomier; the suite gains
 echo, expired-token, Retry-After, palette-Enter and view-mode coverage.
+
+### Thirty-sixth pass — no spurious sign-out, account switcher
+
+A background load returning 401 used to run the sign-out path, which cleared the
+stored token and showed the PAT screen at start-up. Background refreshes (projects,
+field definitions, polling, comment/task refreshes) now use `note_load_error`, which
+only toasts; only an explicit auth check (`me` during bootstrap) may clear the
+token.
+
+Settings gained an account switcher: saved accounts are listed with the current
+one ticked, plus **Add account**, **Sign out** and **Clear cache**. Account
+metadata lives in `app_settings`; each account's token is kept in the OS keyring
+under `pat-<gid>` so switching restores it. Signing in as a different account
+clears the task cache first, then rebuilds.
 
 ### Thirty-fifth pass — fields wait for their project
 

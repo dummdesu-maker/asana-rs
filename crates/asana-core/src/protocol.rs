@@ -74,6 +74,14 @@ pub struct SectionSummary {
     pub position: i64,
 }
 
+/// One signed-in account the user can switch back to.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct AccountSummary {
+    pub gid: String,
+    pub name: String,
+    pub email: Option<String>,
+}
+
 /// One project the open task belongs to, with the sections to move it between.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProjectSections {
@@ -272,6 +280,14 @@ pub enum CoreCommand {
     },
     /// Drops the cached data and re-fetches everything from Asana.
     ClearCache,
+    /// Switch to a saved account.
+    SwitchAccount {
+        gid: String,
+    },
+    /// Sign the current account out, keeping its saved token for switching.
+    SignOut,
+    /// Show the sign-in screen to add another account.
+    AddAccount,
     /// Set a custom field. One value for enum, text, number and date fields;
     /// one or more option gids for a multi-select field.
     SetCustomField {
@@ -345,6 +361,11 @@ pub enum CoreEvent {
         task_gid: String,
         temp_gid: Option<String>,
         story: StoryItem,
+    },
+    /// The saved accounts, and which one is current.
+    AccountsChanged {
+        accounts: Vec<AccountSummary>,
+        current: Option<String>,
     },
     /// Sections of every project the open task belongs to.
     ProjectSectionsLoaded {

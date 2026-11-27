@@ -58,6 +58,15 @@ pub trait TokenStore: Send + Sync {
     fn get_pat(&self) -> Result<Option<SecretString>, AuthError>;
     fn set_pat(&self, token: &SecretString) -> Result<(), AuthError>;
     fn clear_pat(&self) -> Result<(), AuthError>;
+
+    /// A saved copy of one account's token, so it can be switched back to.
+    fn get_account_pat(&self, _account: &str) -> Result<Option<SecretString>, AuthError> {
+        Ok(None)
+    }
+
+    fn set_account_pat(&self, _account: &str, _token: &SecretString) -> Result<(), AuthError> {
+        Ok(())
+    }
 }
 
 /// Production store backed by the OS keychain (service `asana-rs`, user `pat`).
@@ -93,6 +102,13 @@ impl Default for KeyringTokenStore {
     }
 }
 
+impl KeyringTokenStore {
+    fn account_entry(account: &str) -> Result<keyring::Entry, AuthError> {
+        keyring::Entry::new(Self::SERVICE, &format!("{}-{account}", Self::USER))
+            .map_err(|err| AuthError::Platform(err.to_string()))
+    }
+}
+
 impl TokenStore for KeyringTokenStore {
     fn get_pat(&self) -> Result<Option<SecretString>, AuthError> {
         match self.entry()?.get_password() {
@@ -113,6 +129,20 @@ impl TokenStore for KeyringTokenStore {
             Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
             Err(err) => Err(AuthError::Platform(err.to_string())),
         }
+    }
+
+    fn get_account_pat(&self, account: &str) -> Result<Option<SecretString>, AuthError> {
+        match Self::account_entry(account)?.get_password() {
+            Ok(password) => Ok(Some(SecretString::new(password))),
+            Err(keyring::Error::NoEntry) => Ok(None),
+            Err(err) => Err(AuthError::Platform(err.to_string())),
+        }
+    }
+
+    fn set_account_pat(&self, account: &str, token: &SecretString) -> Result<(), AuthError> {
+        Self::account_entry(account)?
+            .set_password(token.expose())
+            .map_err(|err| AuthError::Platform(err.to_string()))
     }
 }
 

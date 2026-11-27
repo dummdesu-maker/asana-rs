@@ -13,9 +13,9 @@ use crate::auth::TokenStore;
 use crate::db::Db;
 use crate::optimistic::{EchoRegistry, InverseOp, OptimisticQueue};
 use crate::protocol::{
-    CoreCommand, CoreEvent, CustomFieldDefinition, DueUpdate, FieldOption, FieldValue,
-    ProjectSections, ProjectSummary, SearchTaskEntry, SectionSummary, TaskListItem, ToastLevel,
-    UserSummary, ViewId, ViewMode,
+    AccountSummary, CoreCommand, CoreEvent, CustomFieldDefinition, DueUpdate, FieldOption,
+    FieldValue, ProjectSections, ProjectSummary, SearchTaskEntry, SectionSummary, TaskListItem,
+    ToastLevel, UserSummary, ViewId, ViewMode,
 };
 use crate::sync::{DEFAULT_TOKEN_TTL, classify, needs_full_refresh, token_is_stale};
 
@@ -197,6 +197,9 @@ pub struct Engine {
     inbox_error: Option<String>,
     /// The workspace's custom fields, so a chip can be edited into an option.
     custom_fields: Vec<CustomFieldDefinition>,
+    /// Saved accounts and the current one, for the settings switcher.
+    accounts: Vec<AccountSummary>,
+    current_account: Option<String>,
 }
 
 impl Engine {
@@ -225,6 +228,8 @@ impl Engine {
             inbox_blocked: false,
             inbox_error: None,
             custom_fields: Vec::new(),
+            accounts: Vec::new(),
+            current_account: None,
         }
     }
 
@@ -318,6 +323,14 @@ impl Engine {
             .as_ref()
             .and_then(|workspace| self.db.search_entries(workspace).ok())
             .unwrap_or_default()
+    }
+
+    /// A background load failed. Surface it, but never treat it as a sign-out:
+    /// only an explicit auth check may clear the stored token. A transient 401
+    /// from a refresh must not throw the user back to the PAT screen.
+    fn note_load_error(&mut self, error: &ApiError, context: &str) {
+        tracing::warn!(%error, context, "background load failed");
+        self.toast(ToastLevel::Error, format!("{context}: {error}"));
     }
 
     fn handle_api_error(&mut self, error: &ApiError, context: &str) {
@@ -444,6 +457,19 @@ impl Engine {
                 self.mark_notifications_unread(gids).await
             }
             CoreCommand::ClearCache => self.clear_cache().await,
+            CoreCommand::SwitchAccount { gid } => self.switch_account(gid).await,
+            CoreCommand::SignOut => {
+                let _ = self.store.clear_pat();
+                self.client = None;
+                self.current_account = None;
+                self.save_accounts();
+                self.emit(CoreEvent::AuthRequired { reason: None });
+            }
+            CoreCommand::AddAccount => {
+                self.emit(CoreEvent::AuthRequired {
+                    reason: Some("Sign in with the account to add".to_string()),
+                });
+            }
             CoreCommand::SetCustomField {
                 task_gid,
                 field_gid,
@@ -515,6 +541,19 @@ impl Engine {
             });
         }
 
+        self.accounts = self
+            .db
+            .setting("accounts")
+            .ok()
+            .flatten()
+            .and_then(|json| serde_json::from_str::<Vec<AccountSummary>>(&json).ok())
+            .unwrap_or_default();
+        self.current_account = self.db.setting("current_account").ok().flatten();
+        self.emit(CoreEvent::AccountsChanged {
+            accounts: self.accounts.clone(),
+            current: self.current_account.clone(),
+        });
+
         self.emit_snapshot();
 
         let signed_in = match self.store.get_pat() {
@@ -550,7 +589,13 @@ impl Engine {
                     name: me.name.clone().unwrap_or_default(),
                     email: me.email.clone(),
                 };
+                // A different account starts from an empty cache: its projects
+                // and tasks must not come from the previous one.
+                if self.current_account.as_deref() != Some(me.gid.as_str()) {
+                    let _ = self.db.clear_cache();
+                }
                 self.me = Some(summary.clone());
+                self.record_account(&summary);
                 self.emit(CoreEvent::AuthSucceeded { me: summary });
             }
             Err(err) => {
@@ -634,7 +679,7 @@ impl Engine {
                     .collect()
             }
             Err(err) => {
-                self.handle_api_error(&err, "could not list projects");
+                self.note_load_error(&err, "could not list projects");
                 self.db.projects(workspace_gid).unwrap_or_default()
             }
         };
@@ -681,7 +726,7 @@ impl Engine {
                     "workspace custom field definitions loaded"
                 );
             }
-            Err(err) => self.handle_api_error(&err, "could not list custom fields"),
+            Err(err) => self.note_load_error(&err, "could not list custom fields"),
         }
 
         self.emit(CoreEvent::WorkspaceDataUpdated {
@@ -1667,6 +1712,73 @@ impl Engine {
         );
     }
 
+    /// Remembers an account and keeps a token copy so it can be switched back to.
+    fn record_account(&mut self, me: &UserSummary) {
+        self.current_account = Some(me.gid.clone());
+        if let Some(existing) = self
+            .accounts
+            .iter_mut()
+            .find(|account| account.gid == me.gid)
+        {
+            existing.name = me.name.clone();
+            existing.email = me.email.clone();
+        } else {
+            self.accounts.push(AccountSummary {
+                gid: me.gid.clone(),
+                name: me.name.clone(),
+                email: me.email.clone(),
+            });
+        }
+        if let Ok(Some(pat)) = self.store.get_pat() {
+            let _ = self.store.set_account_pat(&me.gid, &pat);
+        }
+        self.save_accounts();
+    }
+
+    fn save_accounts(&mut self) {
+        if let Ok(json) = serde_json::to_string(&self.accounts) {
+            let _ = self.db.set_setting("accounts", &json);
+        }
+        if let Some(gid) = &self.current_account {
+            let _ = self.db.set_setting("current_account", gid);
+        }
+        self.emit(CoreEvent::AccountsChanged {
+            accounts: self.accounts.clone(),
+            current: self.current_account.clone(),
+        });
+    }
+
+    /// Switches to another saved account, rebuilding its view.
+    async fn switch_account(&mut self, gid: String) {
+        let token = match self.store.get_account_pat(&gid) {
+            Ok(Some(token)) => token,
+            Ok(None) => {
+                self.toast(
+                    ToastLevel::Warning,
+                    "That account needs to sign in again".to_string(),
+                );
+                return;
+            }
+            Err(err) => {
+                self.toast(
+                    ToastLevel::Error,
+                    format!("could not read the account: {err}"),
+                );
+                return;
+            }
+        };
+        if let Err(err) = self.store.set_pat(&token) {
+            self.toast(
+                ToastLevel::Error,
+                format!("could not switch account: {err}"),
+            );
+            return;
+        }
+        self.client = None;
+        self.current_account = Some(gid);
+        self.bootstrap().await;
+    }
+
     /// Empties the cache and rebuilds it from the server.
     async fn clear_cache(&mut self) {
         if let Err(err) = self.db.clear_cache() {
@@ -1952,7 +2064,7 @@ impl Engine {
                     return;
                 }
                 Err(error) => {
-                    self.handle_api_error(&error, "could not poll for changes");
+                    self.note_load_error(&error, "could not poll for changes");
                     return;
                 }
             }
@@ -2001,7 +2113,7 @@ impl Engine {
                         self.emit_selected_detail(task_gid);
                     }
                 }
-                Err(error) => self.handle_api_error(&error, "could not refresh the comments"),
+                Err(error) => self.note_load_error(&error, "could not refresh the comments"),
             }
         }
 
@@ -2026,7 +2138,7 @@ impl Engine {
                             task_gid: task_gid.clone(),
                         });
                     }
-                    Err(error) => self.handle_api_error(&error, "could not refresh a task"),
+                    Err(error) => self.note_load_error(&error, "could not refresh a task"),
                 }
             }
             self.emit(CoreEvent::ViewTasksLoaded {

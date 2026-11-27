@@ -2,9 +2,9 @@
 
 use asana_app::AppShell;
 use asana_core::{
-    CoreEvent, CoreHandle, CustomFieldDefinition, FieldOption, FieldValue, InboxItem,
-    SearchTaskEntry, SectionSummary, StoryItem, TaskDetail, TaskListItem, ToastLevel, UserSummary,
-    ViewMode,
+    AccountSummary, CoreEvent, CoreHandle, CustomFieldDefinition, FieldOption, FieldValue,
+    InboxItem, SearchTaskEntry, SectionSummary, StoryItem, TaskDetail, TaskListItem, ToastLevel,
+    UserSummary, ViewMode,
 };
 use gpui_kit::{
     AppContext as _, Bounds, Entity, Point, Size, TestAppContext, WindowBounds, WindowHandle,
@@ -1672,7 +1672,37 @@ fn fields_wait_for_their_project_attribution(cx: &mut TestAppContext) {
     assert!(!shell.update(cx, |view, _| {
         view.field_visible_for_project("Test", "p1")
     }));
+    assert!(!shell.update(cx, |view, _| {
+        view.field_visible_for_project("Other", "p1")
+    }));
     assert!(shell.update(cx, |view, _| {
         view.field_visible_for_project("Test", "p2")
     }));
+}
+
+/// The settings menu lists saved accounts.
+#[gpui_kit::test]
+fn the_settings_menu_lists_accounts(cx: &mut TestAppContext) {
+    let (window, shell) = open_shell(cx, fake_core());
+    apply(
+        cx,
+        window,
+        &shell,
+        CoreEvent::AccountsChanged {
+            accounts: vec![AccountSummary {
+                gid: "u1".into(),
+                name: "Ada".into(),
+                email: Some("ada@example.com".into()),
+            }],
+            current: Some("u1".into()),
+        },
+    );
+    assert_eq!(shell.update(cx, |view, _| view.account_count()), 1);
+
+    shell.update(cx, |view, cx| view.open_settings_menu(cx));
+    cx.update_window(window.into(), |_, window, cx| {
+        shell.update(cx, |_view, cx| cx.notify());
+        window.refresh();
+    })
+    .expect("render the account switcher");
 }
