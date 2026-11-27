@@ -638,3 +638,19 @@ fn task_with_field(value: &str) -> asana_api::Task {
     }))
     .expect("task fixture")
 }
+
+/// Clearing the cache drops cached tasks so they can be rebuilt.
+#[test]
+fn clearing_the_cache_drops_cached_tasks() {
+    let mut db = Db::open_in_memory().expect("db");
+    let task: Task = serde_json::from_value(json!({
+        "gid": "t1", "name": "Task 1", "completed": false, "num_subtasks": 2
+    }))
+    .expect("task");
+    db.upsert_task(&task).expect("seed");
+    assert!(db.task_item("t1", None).expect("item").is_some());
+
+    db.clear_cache().expect("clear");
+
+    assert!(db.task_item("t1", None).expect("item").is_none());
+}

@@ -436,6 +436,11 @@ Field status, stated honestly:
 
 ### 5.2 Shell layout and responsibilities (as built)
 
+**Settings.** A gear in the sidebar footer opens the shared dropdown with
+**Clear cache**: it deletes cached tasks, memberships, stories, sections,
+notifications and sync tokens, then rebuilds from Asana with a toast. Auth,
+workspaces, projects and people stay, so the sidebar keeps its shape.
+
 **Theme.** Catppuccin Macchiato, applied in `theme.rs` right after the component
 layer initialises: the library's dark theme is selected first, then every colour
 token the widgets read is replaced from the palette (base, mantle, crust, text,
@@ -592,8 +597,8 @@ and view mode.
 ## 6. Acceptance gates
 
 These are the checks that must pass before a milestone is called done. They
-describe the current, runnable suite (101 tests: 27 transport, 19
-cache/optimistic/sync, 15 engine, 32 shell, 8 app unit — 4 ranking and 4 Inbox
+describe the current, runnable suite (103 tests: 27 transport, 20
+cache/optimistic/sync, 15 engine, 33 shell, 8 app unit — 4 ranking and 4 Inbox
 labels), not an aspiration.
 
 **Milestone 1 - transport.**

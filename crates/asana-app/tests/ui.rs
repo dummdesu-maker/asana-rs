@@ -1624,3 +1624,17 @@ fn the_first_sync_cover_lifts_when_the_sync_ends(cx: &mut TestAppContext) {
         "the cover lifts when the first sync ends"
     );
 }
+
+/// The settings menu opens and offers clearing the cache.
+#[gpui_kit::test]
+fn the_settings_menu_offers_clearing_the_cache(cx: &mut TestAppContext) {
+    let (window, shell) = open_shell(cx, fake_core());
+    shell.update(cx, |view, cx| view.open_settings_menu(cx));
+    assert!(shell.update(cx, |view, _| view.field_dropdown_open()));
+
+    cx.update_window(window.into(), |_, window, cx| {
+        shell.update(cx, |_view, cx| cx.notify());
+        window.refresh();
+    })
+    .expect("render the settings menu");
+}

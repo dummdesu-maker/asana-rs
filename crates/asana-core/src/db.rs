@@ -1086,6 +1086,30 @@ impl Db {
         Ok(())
     }
 
+    /// Drops cached task data so the next refresh rebuilds it from Asana.
+    ///
+    /// Auth (outside the database), workspaces, projects and people stay, so the
+    /// sidebar keeps its shape while the task cache is rebuilt.
+    pub fn clear_cache(&mut self) -> Result<(), DbError> {
+        let transaction = self.conn.transaction()?;
+        for table in [
+            "tasks",
+            "task_memberships",
+            "stories",
+            "sections",
+            "notifications",
+        ] {
+            transaction.execute(&format!("DELETE FROM {table}"), [])?;
+        }
+        transaction.execute("DELETE FROM sync_tokens", [])?;
+        transaction.execute(
+            "DELETE FROM app_settings WHERE key LIKE 'custom_fields:%'",
+            [],
+        )?;
+        transaction.commit()?;
+        Ok(())
+    }
+
     /// Replaces one task's custom-field list, used by an optimistic field edit.
     pub fn set_task_fields(&self, task_gid: &str, fields: &[FieldValue]) -> Result<(), DbError> {
         let json = serde_json::to_string(fields)?;

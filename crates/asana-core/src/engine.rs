@@ -362,6 +362,7 @@ impl Engine {
                     users: self.db.users(&workspace_gid).unwrap_or_default(),
                 });
                 self.refresh_workspace(&workspace_gid).await;
+                self.refresh_people(&workspace_gid).await;
             }
             CoreCommand::SelectProject {
                 view_id,
@@ -442,6 +443,7 @@ impl Engine {
             CoreCommand::MarkNotificationsUnread { gids } => {
                 self.mark_notifications_unread(gids).await
             }
+            CoreCommand::ClearCache => self.clear_cache().await,
             CoreCommand::SetCustomField {
                 task_gid,
                 field_gid,
@@ -540,7 +542,8 @@ impl Engine {
             }
         };
 
-        match client.me().await {
+        let (me_result, workspaces_result) = tokio::join!(client.me(), client.workspaces());
+        match me_result {
             Ok(me) => {
                 let summary = UserSummary {
                     gid: me.gid.clone(),
@@ -556,7 +559,7 @@ impl Engine {
             }
         }
 
-        match client.workspaces().await {
+        match workspaces_result {
             Ok(workspaces) => {
                 if let Err(err) = self.db.upsert_workspaces(&workspaces) {
                     self.toast(ToastLevel::Error, format!("cache write failed: {err}"));
@@ -574,6 +577,9 @@ impl Engine {
 
         if self.container.is_some() {
             self.refresh_container().await;
+        }
+        if let Some(workspace_gid) = self.workspace_gid.clone() {
+            self.refresh_people(&workspace_gid).await;
         }
         self.refresh_inbox().await;
     }
@@ -611,34 +617,9 @@ impl Engine {
             Err(_) => return,
         };
 
-        // Independent requests: one round-trip instead of three.
-        let (users_result, projects_result, fields_result) = tokio::join!(
-            client.users(workspace_gid),
-            client.projects(workspace_gid),
-            client.custom_fields(workspace_gid)
-        );
-
-        let mut users: Vec<UserSummary> = Vec::new();
-        match users_result {
-            Ok(list) => {
-                for user in &list {
-                    if let Err(err) = self.db.upsert_user(workspace_gid, user) {
-                        tracing::warn!(error = %err, "could not cache a user");
-                    }
-                }
-                users = list
-                    .iter()
-                    .map(|user| UserSummary {
-                        gid: user.gid.clone(),
-                        name: user.name.clone().unwrap_or_default(),
-                        email: user.email.clone(),
-                    })
-                    .collect();
-            }
-            Err(err) => self.handle_api_error(&err, "could not list workspace users"),
-        }
-
-        let projects: Vec<ProjectSummary> = match projects_result {
+        // Only projects are needed to paint the sidebar. People and field
+        // definitions follow after the first view is on screen.
+        let projects: Vec<ProjectSummary> = match client.projects(workspace_gid).await {
             Ok(list) => {
                 if let Err(err) = self.db.upsert_projects(workspace_gid, &list) {
                     self.toast(ToastLevel::Error, format!("cache write failed: {err}"));
@@ -658,12 +639,32 @@ impl Engine {
             }
         };
 
-        if users.is_empty() {
-            users = self.db.users(workspace_gid).unwrap_or_default();
+        self.emit(CoreEvent::WorkspaceDataUpdated {
+            workspace_gid: workspace_gid.to_string(),
+            projects,
+            users: self.db.users(workspace_gid).unwrap_or_default(),
+        });
+    }
+
+    /// People and field definitions: needed for editing, not for first paint.
+    async fn refresh_people(&mut self, workspace_gid: &str) {
+        let client = match self.client().await {
+            Ok(client) => client,
+            Err(_) => return,
+        };
+        let (users_result, fields_result) = tokio::join!(
+            client.users(workspace_gid),
+            client.custom_fields(workspace_gid)
+        );
+
+        if let Ok(list) = users_result {
+            for user in &list {
+                if let Err(err) = self.db.upsert_user(workspace_gid, user) {
+                    tracing::warn!(error = %err, "could not cache a user");
+                }
+            }
         }
 
-        // Definitions arrive with the rest, so a chip can be edited without a
-        // second round-trip.
         match fields_result {
             Ok(list) => {
                 self.custom_fields = list.iter().filter_map(field_definition).collect();
@@ -685,12 +686,10 @@ impl Engine {
 
         self.emit(CoreEvent::WorkspaceDataUpdated {
             workspace_gid: workspace_gid.to_string(),
-            projects,
-            users,
+            projects: self.db.projects(workspace_gid).unwrap_or_default(),
+            users: self.db.users(workspace_gid).unwrap_or_default(),
         });
     }
-
-    // ------------------------------------------------------------- selection
 
     async fn select_project(&mut self, view_id: ViewId, project_gid: String) {
         // A command that reached us after a newer selection must not take over
@@ -1666,6 +1665,31 @@ impl Engine {
             project = project_gid,
             "custom field definitions ready"
         );
+    }
+
+    /// Empties the cache and rebuilds it from the server.
+    async fn clear_cache(&mut self) {
+        if let Err(err) = self.db.clear_cache() {
+            self.toast(
+                ToastLevel::Error,
+                format!("could not clear the cache: {err}"),
+            );
+            return;
+        }
+        self.selected_task = None;
+        self.last_synced_at = None;
+        self.inbox_error = None;
+        self.inbox_blocked = false;
+        self.emit_snapshot();
+        if let Some(workspace_gid) = self.workspace_gid.clone() {
+            self.refresh_workspace(&workspace_gid).await;
+            self.refresh_people(&workspace_gid).await;
+        }
+        if self.container.is_some() {
+            self.refresh_container().await;
+        }
+        self.refresh_inbox().await;
+        self.toast(ToastLevel::Success, "Cache cleared".to_string());
     }
 
     /// Sets a custom field, optimistically then on the server.

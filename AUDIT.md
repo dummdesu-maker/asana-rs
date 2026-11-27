@@ -26,12 +26,12 @@ polish/docs.
 |---|---|---|
 | Format | `cargo fmt --check` | clean |
 | Lints | `cargo clippy --workspace --all-targets -- -D warnings` | clean |
-| Tests | `cargo test --workspace` | 101 passed, 0 failed |
+| Tests | `cargo test --workspace` | 103 passed, 0 failed |
 | Build | `cargo build -p asana-app` | clean |
 | CLI | `asana-rs --print-db-path` | resolves the cache path |
 | Docs | no citation of a deleted spec, no broken code span | clean |
 
-Suite split: 27 transport, 19 cache/optimistic/sync, 15 engine, 32 shell, 8 app
+Suite split: 27 transport, 20 cache/optimistic/sync, 15 engine, 33 shell, 8 app
 unit (4 ranking, 4 Inbox labels).
 
 ---
@@ -186,6 +186,19 @@ copy-paste section banners are gone.
 The container kind is stored with its gid; a My Tasks section move is refused
 before mutating; event drops warn and the channel is roomier; the suite gains
 echo, expired-token, Retry-After, palette-Enter and view-mode coverage.
+
+### Thirty-fourth pass — faster start, settings and clear cache
+
+Startup: `me` and `workspaces` are fetched together, and the workspace refresh
+now only loads projects; people and custom-field definitions moved to a
+`refresh_people` pass that runs after the first view is on screen (and after a
+workspace switch). The first-sync cover therefore lifts one round-trip earlier.
+
+Settings: a gear in the sidebar footer opens the shared dropdown with **Clear
+cache**, which deletes tasks, memberships, stories, sections, notifications and
+sync tokens from the cache, emits an empty snapshot and rebuilds from Asana with
+a confirmation toast. Auth, workspaces, projects and people stay, so the sidebar
+keeps its shape. Tests: the cache wipe and the menu render.
 
 ### Thirty-third pass — fewer serial round-trips
 

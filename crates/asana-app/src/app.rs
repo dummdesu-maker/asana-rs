@@ -2157,6 +2157,7 @@ impl AppShell {
             .footer(
                 SidebarFooter::new().child(
                     h_flex()
+                        .w_full()
                         .gap_2()
                         .items_center()
                         .child(div().w(px(6.)).h(px(6.)).rounded_full().bg(dot))
@@ -2168,6 +2169,20 @@ impl AppShell {
                             })
                             .text_xs()
                             .text_color(muted),
+                        )
+                        .child(div().flex_1())
+                        .child(
+                            self.with_menu(
+                                "settings",
+                                MenuKind::Settings,
+                                cx,
+                                button(ElementId::Name("settings-button".into()))
+                                    .icon(IconName::Settings)
+                                    .compact()
+                                    .ghost()
+                                    .tooltip("Settings")
+                                    .into_any_element(),
+                            ),
                         ),
                 ),
             )
@@ -2696,6 +2711,16 @@ impl AppShell {
                     }
                 }
             }
+            MenuKind::Settings => {
+                items.push(self.menu_item(
+                    "clear-cache".to_string(),
+                    "Clear cache".to_string(),
+                    None,
+                    false,
+                    MenuAction::ClearCache,
+                    cx,
+                ));
+            }
             MenuKind::Assignee { .. } => {
                 let current = task.and_then(|task| task.assignee_name.clone());
                 items.push(self.menu_item(
@@ -2876,6 +2901,9 @@ impl AppShell {
                     target_section_gid: section_gid.clone(),
                 });
             }
+            MenuAction::ClearCache => {
+                self.send(CoreCommand::ClearCache);
+            }
             MenuAction::Assign(gid) => {
                 self.send(CoreCommand::UpdateTask {
                     task_gid,
@@ -2969,6 +2997,13 @@ impl AppShell {
             },
             Point::default(),
         ));
+        cx.notify();
+    }
+
+    /// Opens the settings menu (UI tests drive this).
+    #[doc(hidden)]
+    pub fn open_settings_menu(&mut self, cx: &mut Context<Self>) {
+        self.field_menu = Some(OptionMenu::new(MenuKind::Settings, Point::default()));
         cx.notify();
     }
 
@@ -4428,6 +4463,7 @@ enum MenuKind {
     Due {
         task_gid: String,
     },
+    Settings,
 }
 
 /// The open dropdown and where it was opened.
@@ -4448,6 +4484,7 @@ impl OptionMenu {
             | MenuKind::ProjectSection { task_gid, .. }
             | MenuKind::Assignee { task_gid }
             | MenuKind::Due { task_gid } => task_gid,
+            MenuKind::Settings => "",
         }
     }
 }
@@ -4462,6 +4499,7 @@ enum MenuAction {
     },
     Assign(Option<String>),
     SetDue(DueUpdate),
+    ClearCache,
 }
 
 /// How a due date reads and how it is coloured.

@@ -270,6 +270,8 @@ pub enum CoreCommand {
     MarkNotificationsUnread {
         gids: Vec<String>,
     },
+    /// Drops the cached data and re-fetches everything from Asana.
+    ClearCache,
     /// Set a custom field. One value for enum, text, number and date fields;
     /// one or more option gids for a multi-select field.
     SetCustomField {
