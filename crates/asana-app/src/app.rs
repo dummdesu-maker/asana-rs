@@ -4317,6 +4317,12 @@ impl Render for AppShell {
         let mut root = v_flex()
             .size_full()
             .bg(background)
+            // Temporary instrumentation: does a wheel event reach the shell at
+            // all? Run with RUST_LOG=asana_app=debug and read the log while
+            // trying to scroll.
+            .on_scroll(cx.listener(|_this, event: &ScrollEvent, _, _| {
+                tracing::debug!(delta = ?event.delta, "wheel event in shell");
+            }))
             .child(main)
             .child(footer)
             .children(field_backdrop)
