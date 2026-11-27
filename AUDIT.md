@@ -187,6 +187,12 @@ The container kind is stored with its gid; a My Tasks section move is refused
 before mutating; event drops warn and the channel is roomier; the suite gains
 echo, expired-token, Retry-After, palette-Enter and view-mode coverage.
 
+### Forty-fourth pass — batched Inbox
+
+Inbox rows are also rendered in batches of 60 with **Show N more**, matching the
+board columns and the project list, so a long history cannot build hundreds of
+rows per frame.
+
 ### Forty-third pass — real scrolling, batched rendering
 
 The Inbox could not scroll: its rows sat in a `flex_1` child without `min_h(0)`,

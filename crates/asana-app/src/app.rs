@@ -148,6 +148,7 @@ pub struct AppShell {
     /// How many projects the expanded list and each board column show.
     project_limit: usize,
     board_card_limit: usize,
+    inbox_row_limit: usize,
     /// Whether the core has decided about auth yet; until then the window shows
     /// the loading screen instead of flashing the PAT gate.
     auth_checked: bool,
@@ -279,6 +280,7 @@ impl AppShell {
             show_all_projects: false,
             project_limit: 60,
             board_card_limit: 60,
+            inbox_row_limit: 60,
             auth_checked: false,
             accounts: Vec::new(),
             current_account: None,
@@ -3891,6 +3893,28 @@ impl AppShell {
                     cx,
                 ));
             }
+        }
+
+        // Long Inbox histories render in batches too, like the board columns.
+        if rows.len() > self.inbox_row_limit {
+            let hidden = rows.len() - self.inbox_row_limit;
+            rows.truncate(self.inbox_row_limit);
+            rows.push(
+                h_flex()
+                    .justify_center()
+                    .py_2()
+                    .child(
+                        button(ElementId::Name("inbox-more".into()))
+                            .label(format!("Show {hidden} more"))
+                            .compact()
+                            .ghost()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.inbox_row_limit += 60;
+                                cx.notify();
+                            })),
+                    )
+                    .into_any_element(),
+            );
         }
 
         v_flex()
