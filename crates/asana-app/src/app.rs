@@ -140,6 +140,9 @@ pub struct AppShell {
     first_sync_done: bool,
     /// The workspace's custom fields, with the options an edit can choose from.
     custom_fields: Vec<CustomFieldDefinition>,
+    /// gid -> definition and name -> gid: a chip lookup must not scan 300+.
+    field_by_gid: std::collections::HashMap<String, CustomFieldDefinition>,
+    field_gid_by_name: std::collections::HashMap<String, String>,
     /// Whether the sidebar shows every project or just the recent few.
     show_all_projects: bool,
     /// Whether the core has decided about auth yet; until then the window shows
@@ -268,6 +271,8 @@ impl AppShell {
             inbox_error: None,
             first_sync_done: false,
             custom_fields: Vec::new(),
+            field_by_gid: std::collections::HashMap::new(),
+            field_gid_by_name: std::collections::HashMap::new(),
             show_all_projects: false,
             auth_checked: false,
             accounts: Vec::new(),
@@ -643,6 +648,16 @@ impl AppShell {
             }
             CoreEvent::CustomFieldsLoaded { fields } => {
                 self.custom_fields = fields;
+                self.field_by_gid = self
+                    .custom_fields
+                    .iter()
+                    .map(|definition| (definition.gid.clone(), definition.clone()))
+                    .collect();
+                self.field_gid_by_name = self
+                    .custom_fields
+                    .iter()
+                    .map(|definition| (definition.name.clone(), definition.gid.clone()))
+                    .collect();
             }
             CoreEvent::AccountsChanged { accounts, current } => {
                 self.accounts = accounts;
@@ -2606,13 +2621,16 @@ impl AppShell {
     /// Whether a field is declared in one project. Unknown attribution stays
     /// hidden: a stale or unseen definition must not put another project's field
     /// under the open one before the settings arrive.
+    fn definition_for(&self, field: &FieldValue) -> Option<&CustomFieldDefinition> {
+        self.field_by_gid.get(&field.gid).or_else(|| {
+            self.field_gid_by_name
+                .get(&field.name)
+                .and_then(|gid| self.field_by_gid.get(gid))
+        })
+    }
+
     fn field_belongs_to_project(&self, field: &FieldValue, project_gid: &str) -> bool {
-        self.custom_fields
-            .iter()
-            .find(|definition| {
-                definition.gid == field.gid
-                    || (field.gid.is_empty() && definition.name == field.name)
-            })
+        self.definition_for(field)
             .map(|definition| {
                 definition.projects.is_empty()
                     || definition.projects.iter().any(|gid| gid == project_gid)
@@ -2624,12 +2642,7 @@ impl AppShell {
         let Some(container) = self.active_container.as_deref() else {
             return true;
         };
-        self.custom_fields
-            .iter()
-            .find(|definition| {
-                definition.gid == field.gid
-                    || (field.gid.is_empty() && definition.name == field.name)
-            })
+        self.definition_for(field)
             .map(|definition| {
                 definition.projects.is_empty()
                     || definition.projects.iter().any(|gid| gid == container)
@@ -2654,10 +2667,7 @@ impl AppShell {
         if pending {
             return chip.into_any_element();
         }
-        let Some(definition) = self.custom_fields.iter().find(|definition| {
-            // Older cached rows have no field gid; the name still matches.
-            definition.gid == field.gid || (field.gid.is_empty() && definition.name == field.name)
-        }) else {
+        let Some(definition) = self.definition_for(field) else {
             return chip.into_any_element();
         };
         if definition.options.is_empty() {
@@ -2710,10 +2720,7 @@ impl AppShell {
         let mut items: Vec<AnyElement> = Vec::new();
         match &menu.kind {
             MenuKind::Field { field_gid, .. } => {
-                let definition = self
-                    .custom_fields
-                    .iter()
-                    .find(|definition| definition.gid == *field_gid)?;
+                let definition = self.field_by_gid.get(field_gid)?;
                 for option in &definition.options {
                     let selected = task
                         .and_then(|task| {
@@ -3276,12 +3283,26 @@ impl AppShell {
         let border = cx.theme().border;
         let column_bg = cx.theme().muted;
         let count = tasks.len();
+        // A column with hundreds of cards renders every one eagerly; the board
+        // shows a working set and says how many more there are.
+        let shown = tasks.len().min(60);
         let cards: Vec<AnyElement> = tasks
             .into_iter()
+            .take(shown)
             .map(|task| self.render_card(task, cx))
             .collect();
+        let hidden = count.saturating_sub(shown);
 
         let mut body = v_flex().gap_2();
+        if hidden > 0 {
+            body = body.child(
+                div().py_1().flex().justify_center().child(
+                    Label::new(format!("+{hidden} more"))
+                        .text_xs()
+                        .text_color(muted),
+                ),
+            );
+        }
         if cards.is_empty() {
             body = body.child(
                 div()

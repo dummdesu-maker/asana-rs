@@ -187,6 +187,15 @@ The container kind is stored with its gid; a My Tasks section move is refused
 before mutating; event drops warn and the channel is roomier; the suite gains
 echo, expired-token, Retry-After, palette-Enter and view-mode coverage.
 
+### Forty-second pass — stop per-frame scans
+
+Lag had two algorithmic causes. Every chip looked up its definition with a
+linear scan over the workspace's fields — 300+ of them in this account — and the
+list, board and drawer do that for every visible chip on every frame; definitions
+are now indexed by gid and by name. The board also rendered every card of every
+column eagerly (hundreds for a large project); a column now renders at most 60
+cards and shows `+N more`.
+
 ### Forty-first pass — truncate instead of failing, collapse the tail
 
 The bounded paginator returned `Malformed: pagination exceeded 10 pages` when
