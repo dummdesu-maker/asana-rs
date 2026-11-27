@@ -187,6 +187,20 @@ The container kind is stored with its gid; a My Tasks section move is refused
 before mutating; event drops warn and the channel is roomier; the suite gains
 echo, expired-token, Retry-After, palette-Enter and view-mode coverage.
 
+### Thirty-ninth pass — bounded inbox, cover that can lift
+
+The Inbox fetch walked every page of the notification history: the log shows
+back-to-back offset requests after the account switch, all awaited inside
+bootstrap's `Init`, which starved the UI for tens of seconds. `get_paginated` now
+has a `get_paginated_max` sibling and notifications take **one page** (the newest
+100); a poll can no longer walk hundreds of items.
+
+The cover also never lifted after the switch: the new account had no container
+(we deliberately do not silently pick a project), so `refresh_container` never
+ran and no `SyncStateChanged { syncing: false }` was emitted. Bootstrap now emits
+that terminal state when there is no container, revealing the workspace so a
+project can be chosen.
+
 ### Thirty-eighth pass — a switched account gets its own workspace
 
 After switching accounts the old workspace gid stayed in `last_workspace_gid`, so

@@ -309,12 +309,15 @@ impl AsanaClient {
         workspace_gid: &str,
     ) -> Result<Vec<Notification>, ApiError> {
         let path = format!("/users/{user_gid}/notifications");
-        self.get_paginated(
+        // One page is what the pane can show; walking a 300-item history on every
+        // poll would stall the engine and burn the rate limit.
+        self.get_paginated_max(
             &path,
             &[
                 ("workspace", workspace_gid),
                 ("opt_fields", Self::NOTIFICATION_FIELDS),
             ],
+            1,
         )
         .await
     }
@@ -590,11 +593,22 @@ impl AsanaClient {
         path: &str,
         query: &[(&str, &str)],
     ) -> Result<Vec<T>, ApiError> {
+        self.get_paginated_max(path, query, MAX_PAGES).await
+    }
+
+    /// GETs at most `max_pages` pages: enough to paint a pane without walking an
+    /// unbounded history.
+    pub async fn get_paginated_max<T: DeserializeOwned>(
+        &self,
+        path: &str,
+        query: &[(&str, &str)],
+        max_pages: usize,
+    ) -> Result<Vec<T>, ApiError> {
         let mut items: Vec<T> = Vec::new();
         let limit = PAGE_LIMIT.to_string();
         let mut next: Option<String> = None;
 
-        for page in 0..MAX_PAGES {
+        for page in 0..max_pages {
             let text = match next.take() {
                 Some(url) => self.send(Method::GET, &url, &[], None).await?,
                 None => {

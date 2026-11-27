@@ -641,6 +641,16 @@ impl Engine {
         if let Some(workspace_gid) = self.workspace_gid.clone() {
             self.refresh_people(&workspace_gid).await;
         }
+        // With no container there is no refresh to report, and the first-sync
+        // cover would wait forever. A switched account without an accessible
+        // project lands here.
+        if self.container.is_none() {
+            self.emit(CoreEvent::SyncStateChanged {
+                syncing: false,
+                last_synced_at: self.last_synced_at,
+                progress: None,
+            });
+        }
         self.refresh_inbox().await;
     }
 
