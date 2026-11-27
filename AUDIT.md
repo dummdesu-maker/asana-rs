@@ -187,6 +187,20 @@ The container kind is stored with its gid; a My Tasks section move is refused
 before mutating; event drops warn and the channel is roomier; the suite gains
 echo, expired-token, Retry-After, palette-Enter and view-mode coverage.
 
+### Thirty-third pass — fewer serial round-trips
+
+Three load paths now fetch independent resources together instead of one after
+another:
+
+- workspace bootstrap: users, projects and workspace custom fields in one
+  `tokio::join!` (three round-trips become one);
+- container refresh: sections and tasks together (two become one);
+- opening a task: the task, its subtasks and its stories together (was task then
+  subtasks then stories, three serial calls before the drawer could fill).
+
+Remaining serial work: a task's per-project field settings and sections still go
+out one project at a time after the detail is on screen.
+
 ### Thirty-second pass — publish the detail before project discovery
 
 Opening a task in two projects felt slow even though its description is part of

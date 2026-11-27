@@ -611,8 +611,15 @@ impl Engine {
             Err(_) => return,
         };
 
+        // Independent requests: one round-trip instead of three.
+        let (users_result, projects_result, fields_result) = tokio::join!(
+            client.users(workspace_gid),
+            client.projects(workspace_gid),
+            client.custom_fields(workspace_gid)
+        );
+
         let mut users: Vec<UserSummary> = Vec::new();
-        match client.users(workspace_gid).await {
+        match users_result {
             Ok(list) => {
                 for user in &list {
                     if let Err(err) = self.db.upsert_user(workspace_gid, user) {
@@ -631,7 +638,7 @@ impl Engine {
             Err(err) => self.handle_api_error(&err, "could not list workspace users"),
         }
 
-        let projects: Vec<ProjectSummary> = match client.projects(workspace_gid).await {
+        let projects: Vec<ProjectSummary> = match projects_result {
             Ok(list) => {
                 if let Err(err) = self.db.upsert_projects(workspace_gid, &list) {
                     self.toast(ToastLevel::Error, format!("cache write failed: {err}"));
@@ -655,8 +662,9 @@ impl Engine {
             users = self.db.users(workspace_gid).unwrap_or_default();
         }
 
-        // Definitions first, so the drawer can turn a chip into a picker.
-        match client.custom_fields(workspace_gid).await {
+        // Definitions arrive with the rest, so a chip can be edited without a
+        // second round-trip.
+        match fields_result {
             Ok(list) => {
                 self.custom_fields = list.iter().filter_map(field_definition).collect();
                 if let Ok(json) = serde_json::to_string(&self.custom_fields) {
@@ -810,8 +818,15 @@ impl Engine {
             Err(_) => return,
         };
 
+        // The task, its subtasks and its stories are independent requests.
+        let (task_result, subtask_result, story_result) = tokio::join!(
+            client.task(&task_gid),
+            client.subtasks(&task_gid),
+            client.stories(&task_gid)
+        );
+
         let mut memberships: Vec<(String, String, Option<String>)> = Vec::new();
-        match client.task(&task_gid).await {
+        match task_result {
             Ok(task) => {
                 for membership in &task.memberships {
                     let Some(project) = &membership.project else {
@@ -837,10 +852,7 @@ impl Engine {
         }
 
         // Publish the drawer's content before the per-project discovery: the
-        // detail needs the task, its subtasks and its stories, and those two can
-        // be fetched together.
-        let (subtask_result, story_result) =
-            tokio::join!(client.subtasks(&task_gid), client.stories(&task_gid));
+        // detail only needs the task, its subtasks and its stories.
         let subtasks = match subtask_result {
             Ok(list) => {
                 for task in &list {
@@ -1760,20 +1772,29 @@ impl Engine {
 
         let result: Result<(), ApiError> = match &container {
             Container::Project { gid } => {
-                let sections = client.sections(gid).await;
-                let result = match sections {
+                // Sections and tasks are independent; fetch them together.
+                let (sections_result, tasks_result) =
+                    tokio::join!(client.sections(gid), client.project_tasks(gid));
+                let result = match sections_result {
                     Ok(sections) => {
                         if let Err(err) = self.db.replace_sections(gid, &sections) {
                             self.toast(ToastLevel::Error, format!("cache write failed: {err}"));
                         }
-                        client.project_tasks(gid).await.map(|tasks| {
-                            if let Err(err) = self.db.replace_container_tasks(gid, &tasks) {
-                                self.toast(ToastLevel::Error, format!("cache write failed: {err}"));
+                        // No early return: `syncing` is reset once, below, or the
+                        // sidebar would claim "Syncing..." forever.
+                        match tasks_result {
+                            Ok(tasks) => {
+                                if let Err(err) = self.db.replace_container_tasks(gid, &tasks) {
+                                    self.toast(
+                                        ToastLevel::Error,
+                                        format!("cache write failed: {err}"),
+                                    );
+                                }
+                                Ok(())
                             }
-                        })
+                            Err(error) => Err(error),
+                        }
                     }
-                    // No early return: `syncing` is reset once, below, or the
-                    // sidebar would claim "Syncing..." forever.
                     Err(error) => Err(error),
                 };
                 self.refresh_project_fields(&client, gid).await;
