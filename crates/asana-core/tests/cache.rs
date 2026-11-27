@@ -40,7 +40,7 @@ fn migration_is_idempotent_and_versioned() {
         .connection()
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .expect("version");
-    assert_eq!(version, 4);
+    assert_eq!(version, 5);
 
     let index: i64 = db
         .connection()
@@ -268,6 +268,7 @@ fn workspaces_users_and_projects_round_trip() {
             name: Some("Roadmap".into()),
             color: Some("dark-green".into()),
             archived: false,
+            modified_at: None,
         }],
     )
     .expect("projects");

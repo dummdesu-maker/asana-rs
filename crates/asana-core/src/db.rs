@@ -16,7 +16,7 @@ use crate::protocol::{
 use crate::timeutil::is_overdue_at;
 
 /// Current schema version written into `PRAGMA user_version`.
-pub const SCHEMA_VERSION: i64 = 4;
+pub const SCHEMA_VERSION: i64 = 5;
 
 /// The plain-text and HTML notes stored for a task.
 pub type StoredNotes = (Option<String>, Option<String>);
@@ -208,6 +208,16 @@ impl Db {
                  COMMIT;",
             )?;
         }
+        if version < 5 {
+            // The sidebar orders projects by recency; the cached order has to
+            // survive a restart, so keep the timestamps.
+            self.conn.execute_batch(
+                "BEGIN;
+                 ALTER TABLE projects ADD COLUMN modified_at TEXT;
+                 PRAGMA user_version = 5;
+                 COMMIT;",
+            )?;
+        }
         Ok(())
     }
 
@@ -283,12 +293,13 @@ impl Db {
         projects: &[Project],
     ) -> Result<(), DbError> {
         let mut statement = self.conn.prepare(
-            "INSERT INTO projects (gid, workspace_gid, name, color, archived)
-             VALUES (?1, ?2, ?3, ?4, ?5)
+            "INSERT INTO projects (gid, workspace_gid, name, color, archived, modified_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
              ON CONFLICT(gid) DO UPDATE SET
                  name = excluded.name,
                  color = excluded.color,
-                 archived = excluded.archived",
+                 archived = excluded.archived,
+                 modified_at = excluded.modified_at",
         )?;
         for project in projects {
             statement.execute(params![
@@ -296,7 +307,8 @@ impl Db {
                 workspace_gid,
                 project.name.clone().unwrap_or_default(),
                 project.color,
-                project.archived as i64
+                project.archived as i64,
+                project.modified_at
             ])?;
         }
         Ok(())
@@ -326,7 +338,7 @@ impl Db {
         let mut statement = self.conn.prepare(
             "SELECT gid, name, color, archived FROM projects
              WHERE workspace_gid = ?1 AND archived = 0
-             ORDER BY name COLLATE NOCASE",
+             ORDER BY modified_at IS NULL, modified_at DESC, name COLLATE NOCASE",
         )?;
         let rows = statement
             .query_map(params![workspace_gid], |row| {

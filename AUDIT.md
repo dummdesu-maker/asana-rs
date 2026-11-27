@@ -187,6 +187,18 @@ The container kind is stored with its gid; a My Tasks section move is refused
 before mutating; event drops warn and the channel is roomier; the suite gains
 echo, expired-token, Retry-After, palette-Enter and view-mode coverage.
 
+### Fortieth pass — recent-first projects, bounded task lists
+
+Projects now carry their `modified_at` (schema v5 adds the column) and the
+sidebar query orders by it descending, nulls last, name as the tie-breaker: the
+most recently touched project comes first and the order survives restarts.
+
+Task lists were paginated without limit, so a project with thousands of tasks
+queued dozens of 100-row requests (the log shows ~30 pages at ~1.8 s each) and
+blocked the sync. `project_tasks` and `user_task_list_tasks` now fetch at most
+ten pages (a thousand rows); the inbox stays at one page. The cap is a working
+set for the view, not an export.
+
 ### Thirty-ninth pass — bounded inbox, cover that can lift
 
 The Inbox fetch walked every page of the notification history: the log shows

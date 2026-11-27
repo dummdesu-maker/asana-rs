@@ -51,6 +51,8 @@ pub struct Project {
     pub color: Option<String>,
     #[serde(default)]
     pub archived: bool,
+    #[serde(default)]
+    pub modified_at: Option<String>,
 }
 
 /// Asana section.

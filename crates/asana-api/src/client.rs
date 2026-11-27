@@ -30,6 +30,9 @@ const MAX_RETRIES: u32 = 3;
 const MAX_PAGES: usize = 100;
 /// Page size requested from Asana.
 const PAGE_LIMIT: usize = 100;
+/// How much of a task list to load: ten pages, a thousand rows. A working set,
+/// not an export; walking a huge project stalls the whole sync.
+const MAX_TASK_PAGES: usize = 10;
 
 /// The kind of container a task is being listed or moved inside.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -238,7 +241,10 @@ impl AsanaClient {
         let path = format!("/workspaces/{workspace_gid}/projects");
         self.get_paginated(
             &path,
-            &[("archived", "false"), ("opt_fields", "name,color,archived")],
+            &[
+                ("archived", "false"),
+                ("opt_fields", "name,color,archived,modified_at"),
+            ],
         )
         .await
     }
@@ -252,7 +258,9 @@ impl AsanaClient {
     /// `GET /projects/{gid}/tasks` using the list preset.
     pub async fn project_tasks(&self, project_gid: &str) -> Result<Vec<Task>, ApiError> {
         let path = format!("/projects/{project_gid}/tasks");
-        self.get_paginated(&path, &[("opt_fields", TASK_LIST_FIELDS)])
+        // A large project can hold thousands of tasks; walking every page would
+        // stall the sync for minutes. The list is a working set, not an export.
+        self.get_paginated_max(&path, &[("opt_fields", TASK_LIST_FIELDS)], MAX_TASK_PAGES)
             .await
     }
 
@@ -286,7 +294,7 @@ impl AsanaClient {
         user_task_list_gid: &str,
     ) -> Result<Vec<Task>, ApiError> {
         let path = format!("/user_task_lists/{user_task_list_gid}/tasks");
-        self.get_paginated(&path, &[("opt_fields", TASK_LIST_FIELDS)])
+        self.get_paginated_max(&path, &[("opt_fields", TASK_LIST_FIELDS)], MAX_TASK_PAGES)
             .await
     }
 
@@ -666,7 +674,7 @@ impl AsanaClient {
         }
 
         Err(ApiError::Malformed {
-            message: format!("pagination exceeded {MAX_PAGES} pages"),
+            message: format!("pagination exceeded {max_pages} pages"),
         })
     }
 
