@@ -25,14 +25,20 @@ tags and favourites.
 
 ## Build and run
 
-Requires Rust stable (verified 1.99.1). Machines without an MSVC linker need the
-GNU toolchain.
+Requires Rust stable (verified 1.99.1). No toolchain is pinned by the tree, so
+`cargo` uses your rustup default. On Windows, the MSVC default needs the Visual C++
+Build Tools (for `link.exe`); without them, make the GNU toolchain the default:
 
 ~~~text
+rustup default stable-x86_64-pc-windows-gnu
 $env:TMP = (Resolve-Path target/tmp).Path      # only while building rusqlite
-cargo +stable-x86_64-pc-windows-gnu build -p asana-app
-.\target\debug\asana-rs.exe
+cargo run --profile bench-ui                   # optimised; far smoother GUI
 ~~~
+
+Equivalently, name the toolchain per command:
+`cargo +stable-x86_64-pc-windows-gnu run --profile bench-ui`. The `bench-ui`
+profile inherits release optimisations without the release profile's `fxc`
+requirement.
 
 Paste a Personal Access Token into the sign-in gate. Debug builds can bypass the
 keychain with `ASANA_PAT`; release builds only read the OS keychain.
