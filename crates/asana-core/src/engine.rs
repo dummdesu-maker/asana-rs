@@ -836,9 +836,46 @@ impl Engine {
             }
         }
 
-        // Read the field settings of every project the task belongs to, so a
-        // field is only listed under the project that declares it.
-        for project_gid in self
+        // Publish the drawer's content before the per-project discovery: the
+        // detail needs the task, its subtasks and its stories, and those two can
+        // be fetched together.
+        let (subtask_result, story_result) =
+            tokio::join!(client.subtasks(&task_gid), client.stories(&task_gid));
+        let subtasks = match subtask_result {
+            Ok(list) => {
+                for task in &list {
+                    if let Err(err) = self.db.upsert_task(task) {
+                        tracing::warn!(error = %err, "could not cache a subtask");
+                    }
+                }
+                self.db.subtasks(&task_gid).unwrap_or_default()
+            }
+            Err(_) => self.db.subtasks(&task_gid).unwrap_or_default(),
+        };
+        if let Ok(stories) = story_result {
+            for story in &stories {
+                if let Err(err) = self.db.upsert_story(story, &task_gid) {
+                    tracing::warn!(error = %err, "could not cache a story");
+                }
+            }
+        }
+        if let Some(detail) = self
+            .db
+            .task_detail(&task_gid, container_gid.as_deref())
+            .ok()
+            .flatten()
+        {
+            self.emit(CoreEvent::TaskDetailLoaded {
+                requested_gid,
+                task: detail,
+                subtasks,
+                stories: self.db.stories(&task_gid).unwrap_or_default(),
+            });
+        }
+
+        // Editing needs every project's field settings and sections; the drawer
+        // shows skeletons for those regions until this arrives.
+        let projects: Vec<String> = self
             .db
             .task_detail(&task_gid, None)
             .ok()
@@ -848,10 +885,10 @@ impl Engine {
                     .projects
                     .iter()
                     .map(|project| project.gid.clone())
-                    .collect::<Vec<_>>()
+                    .collect()
             })
-            .unwrap_or_default()
-        {
+            .unwrap_or_default();
+        for project_gid in projects {
             self.refresh_project_fields(&client, &project_gid).await;
         }
 
@@ -881,40 +918,6 @@ impl Engine {
             self.emit(CoreEvent::ProjectSectionsLoaded {
                 task_gid: task_gid.clone(),
                 projects: project_sections,
-            });
-        }
-
-        let subtasks = match client.subtasks(&task_gid).await {
-            Ok(list) => {
-                for task in &list {
-                    if let Err(err) = self.db.upsert_task(task) {
-                        tracing::warn!(error = %err, "could not cache a subtask");
-                    }
-                }
-                self.db.subtasks(&task_gid).unwrap_or_default()
-            }
-            Err(_) => self.db.subtasks(&task_gid).unwrap_or_default(),
-        };
-
-        if let Ok(stories) = client.stories(&task_gid).await {
-            for story in &stories {
-                if let Err(err) = self.db.upsert_story(story, &task_gid) {
-                    tracing::warn!(error = %err, "could not cache a story");
-                }
-            }
-        }
-
-        if let Some(detail) = self
-            .db
-            .task_detail(&task_gid, container_gid.as_deref())
-            .ok()
-            .flatten()
-        {
-            self.emit(CoreEvent::TaskDetailLoaded {
-                requested_gid,
-                task: detail,
-                subtasks,
-                stories: self.db.stories(&task_gid).unwrap_or_default(),
             });
         }
     }

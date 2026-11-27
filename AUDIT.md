@@ -187,6 +187,16 @@ The container kind is stored with its gid; a My Tasks section move is refused
 before mutating; event drops warn and the channel is roomier; the suite gains
 echo, expired-token, Retry-After, palette-Enter and view-mode coverage.
 
+### Thirty-second pass — publish the detail before project discovery
+
+Opening a task in two projects felt slow even though its description is part of
+the first task call: `TaskDetailLoaded` was emitted only after the per-project
+`custom_field_settings` calls, the per-project `sections` calls, the subtasks and
+the stories — seven serial requests for two projects. The detail is now emitted
+right after the task and its (parallel) subtasks/stories, and the project field
+and section discovery happens afterwards, with the drawer's skeletons covering
+those regions until it lands.
+
 ### Thirty-first pass — a loading cover until the first sync
 
 After sign-in the window now shows a full-window cover (mark, "Syncing your
