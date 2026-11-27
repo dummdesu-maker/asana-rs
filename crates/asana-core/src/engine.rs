@@ -1763,32 +1763,11 @@ impl Engine {
                         if let Err(err) = self.db.replace_sections(gid, &sections) {
                             self.toast(ToastLevel::Error, format!("cache write failed: {err}"));
                         }
-                        match client.project_tasks(gid).await {
-                            Ok(tasks) => {
-                                let mut others: Vec<String> = Vec::new();
-                                for task in &tasks {
-                                    for membership in &task.memberships {
-                                        if let Some(project) = &membership.project
-                                            && &project.gid != gid
-                                            && !others.iter().any(|known| known == &project.gid)
-                                        {
-                                            others.push(project.gid.clone());
-                                        }
-                                    }
-                                }
-                                if let Err(err) = self.db.replace_container_tasks(gid, &tasks) {
-                                    self.toast(
-                                        ToastLevel::Error,
-                                        format!("cache write failed: {err}"),
-                                    );
-                                }
-                                for project_gid in others {
-                                    self.refresh_project_fields(&client, &project_gid).await;
-                                }
-                                Ok(())
+                        client.project_tasks(gid).await.map(|tasks| {
+                            if let Err(err) = self.db.replace_container_tasks(gid, &tasks) {
+                                self.toast(ToastLevel::Error, format!("cache write failed: {err}"));
                             }
-                            Err(error) => Err(error),
-                        }
+                        })
                     }
                     // No early return: `syncing` is reset once, below, or the
                     // sidebar would claim "Syncing..." forever.
@@ -2124,14 +2103,23 @@ pub fn spawn(config: EngineConfig, store: Arc<dyn TokenStore>) -> std::io::Resul
                     .duration_since(std::time::UNIX_EPOCH)
                     .map(|elapsed| elapsed.as_nanos() as u64)
                     .unwrap_or(0x9E37_79B9_7F4A_7C15);
-                let mut next_poll = tokio::time::Instant::now()
-                    + crate::sync::jittered_interval(poll_interval, entropy);
+                // Sync on open: bootstrap fills the cache, and the first poll
+                // confirms it with a delta instead of waiting a whole interval.
+                // Later ticks keep their jitter.
+                let mut next_poll = tokio::time::Instant::now();
 
                 loop {
                     tokio::select! {
                         command = command_rx.recv() => match command {
                             Some(CoreCommand::Shutdown) | None => break,
-                            Some(command) => engine.handle(command).await,
+                            Some(command) => {
+                                engine.handle(command).await;
+                                // Bootstrap, sign-in or a container switch leaves the
+                                // view due; poll now instead of waiting an interval.
+                                if engine.poll_is_due() {
+                                    next_poll = tokio::time::Instant::now();
+                                }
+                            },
                         },
                         _ = tokio::time::sleep_until(next_poll) => {
                             engine.poll_once().await;

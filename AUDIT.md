@@ -187,6 +187,17 @@ The container kind is stored with its gid; a My Tasks section move is refused
 before mutating; event drops warn and the channel is roomier; the suite gains
 echo, expired-token, Retry-After, palette-Enter and view-mode coverage.
 
+### Twenty-seventh pass — sync on open, lighter view load
+
+The sync loop used to wait one jittered interval (up to 60 s) before its first
+tick, and a bootstrap or container switch left the view due until the next one.
+The loop now starts due and re-arms to "now" after any command that leaves the
+view due, so opening the app (or switching project) syncs immediately; later ticks
+keep their jitter. View loading also stopped reading `custom_field_settings` for
+every project a task belongs to: only the open project's settings load with the
+view (they are what label its chips), and a task's other projects are read when
+its drawer opens.
+
 ### Twenty-sixth pass — the label follows the move
 
 The move succeeded but the drawer's section label kept the old name for a
