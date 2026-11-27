@@ -140,6 +140,8 @@ pub struct AppShell {
     custom_fields: Vec<CustomFieldDefinition>,
     /// The open dropdown menu, and where the click landed.
     field_menu: Option<OptionMenu>,
+    /// Set when a menu action ran: its click must not also open the drawer.
+    suppress_row_click: bool,
     /// Projects whose field list the drawer has collapsed.
     collapsed_projects: Vec<String>,
     /// The calendar under the drawer's due row.
@@ -253,6 +255,7 @@ impl AppShell {
             inbox_error: None,
             custom_fields: Vec::new(),
             field_menu: None,
+            suppress_row_click: false,
             collapsed_projects: Vec::new(),
             date_picker: None,
             _date_subscription: None,
@@ -2173,8 +2176,9 @@ impl AppShell {
         row.on_click(cx.listener({
             let gid = task.gid.clone();
             move |this, _, window, cx| {
-                // The chip's mouse-down already opened the field dropdown.
-                if this.field_menu.is_some() {
+                // The chip's mouse-down already opened a dropdown, or the click
+                // belongs to a menu that just closed.
+                if this.field_menu.is_some() || std::mem::take(&mut this.suppress_row_click) {
                     return;
                 }
                 this.open_task(gid.clone(), window, cx);
@@ -2633,6 +2637,8 @@ impl AppShell {
         let Some(menu) = self.field_menu.take() else {
             return;
         };
+        // The click belongs to this menu, not to the row that opened it.
+        self.suppress_row_click = true;
         // One change at a time: the previous write must be confirmed first.
         if self.selected_task.as_deref() == Some(menu.task_gid())
             && self
@@ -3038,7 +3044,7 @@ impl AppShell {
             cx.listener(|this, _, _, _| this.claim_drawer_press()),
         )
         .on_click(cx.listener(move |this, _, window, cx| {
-            if this.field_menu.is_some() {
+            if this.field_menu.is_some() || std::mem::take(&mut this.suppress_row_click) {
                 return;
             }
             this.open_task(open_gid.clone(), window, cx);

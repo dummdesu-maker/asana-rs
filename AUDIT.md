@@ -187,6 +187,14 @@ The container kind is stored with its gid; a My Tasks section move is refused
 before mutating; event drops warn and the channel is roomier; the suite gains
 echo, expired-token, Retry-After, palette-Enter and view-mode coverage.
 
+### Twenty-third pass — menu clicks stop at the menu
+
+Choosing a section from the move menu also opened the drawer: the menu closed on
+the click, so the row's handler no longer saw an open menu and treated the same
+click as a row click. Applying any menu action now sets a one-shot
+`suppress_row_click`, which the row and card handlers consume before opening the
+drawer.
+
 ### Twenty-second pass — no rubberbanding on field edits
 
 A field chip could flip new → old → new: a task fetch that raced a pending
