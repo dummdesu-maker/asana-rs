@@ -301,6 +301,7 @@ pub enum CoreCommand {
 
 impl CoreCommand {
     /// Stable label for debug logs. Not part of the wire protocol.
+    #[must_use]
     pub fn kind(&self) -> &'static str {
         match self {
             Self::Init => "init",
@@ -430,6 +431,7 @@ pub enum CoreEvent {
 
 impl CoreEvent {
     /// Stable label for debug logs. Not part of the wire protocol.
+    #[must_use]
     pub fn kind(&self) -> &'static str {
         match self {
             Self::AuthRequired { .. } => "auth_required",
