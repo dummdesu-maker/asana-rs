@@ -123,10 +123,10 @@ window:
 4. If the view is wrong, capture the log lines and the state you expected. Do
    not claim a fix based only on `ui.rs` state tests for an input bug.
 
-The window is 1280x800 (minimum 900x600) and titled "Asana". On Windows a
-script can send wheel input with `mouse_event(MOUSEEVENTF_WHEEL)` after
-bringing the window to the foreground; keep such probes out of CI (they are
-coordinate-brittle and need a visible desktop).
+The window is 1280x800 (minimum 900x600) and titled "Asana". On Windows,
+`python scripts/probe_wheel.py --notches 5` injects wheel input into the running
+window; it cannot verify movement, so confirm visually. Keep such probes out of
+CI (they are coordinate-brittle and need a visible desktop).
 
 ## Failure signatures
 

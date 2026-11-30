@@ -115,7 +115,7 @@ cargo run
 | `crates/asana-core` | SQLite (schema v5), token store, optimistic mutation engine, delta sync, crash recovery; runs on one thread |
 | `crates/asana-app` | GPUI shell: sidebar, virtualized list, board, drawer, Inbox, palette, theme |
 | `specs/` | vendored OpenAPI document, trimmed copy and source provenance |
-| `scripts/` | OAS trimmer and cache fixture generator |
+| `scripts/` | OAS trimmer, cache fixture generator and wheel probe |
 | `SPEC4.md`, `AUDIT.md` | specification, budgets, audit log and known defects |
 
 Useful files when reading the code: `engine.rs` (core loop),

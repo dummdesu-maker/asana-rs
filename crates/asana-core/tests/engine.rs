@@ -4,15 +4,14 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use asana_api::Task;
 use asana_core::{CoreCommand, CoreEvent, Db, Engine, EngineConfig, MemoryTokenStore};
 use serde_json::json;
 use wiremock::matchers::{body_json, method, path, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
-fn task(value: serde_json::Value) -> Task {
-    serde_json::from_value(value).expect("task fixture")
-}
+mod common;
+
+use common::task;
 
 fn engine(server: &MockServer) -> (Engine, async_channel::Receiver<CoreEvent>) {
     let db = Db::open_in_memory().expect("db");

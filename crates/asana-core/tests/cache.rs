@@ -12,9 +12,9 @@ use std::time::Duration;
 use chrono::{NaiveDate, TimeZone, Utc};
 use serde_json::json;
 
-fn task(value: serde_json::Value) -> Task {
-    serde_json::from_value(value).expect("task fixture")
-}
+mod common;
+
+use common::task;
 
 fn multi_homed() -> Task {
     task(json!({
