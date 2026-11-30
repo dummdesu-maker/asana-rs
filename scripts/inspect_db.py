@@ -47,12 +47,13 @@ def table_exists(conn: sqlite3.Connection, name: str) -> bool:
     return row is not None
 
 
-def inspect(path: Path) -> dict:
+def inspect(path: Path, integrity: bool) -> dict:
     if not path.exists():
         raise SystemExit(f"no cache at {path} (use --db or --print-db-path)")
     conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
     try:
         version = conn.execute("pragma user_version").fetchone()[0]
+        check = conn.execute("pragma quick_check").fetchone()[0] if integrity else None
         counts = {
             name: conn.execute(f"select count(*) from {name}").fetchone()[0]
             for name in TABLES
@@ -73,6 +74,7 @@ def inspect(path: Path) -> dict:
         return {
             "path": str(path),
             "schema_version": version,
+            "integrity": check,
             "tables": counts,
             "pending_tasks": pending,
             "settings": settings,
@@ -85,9 +87,10 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--db", type=Path, default=None, help="cache path (default: resolved app cache)")
     parser.add_argument("--json", action="store_true", help="emit machine-readable JSON")
+    parser.add_argument("--integrity", action="store_true", help="run PRAGMA quick_check")
     args = parser.parse_args()
 
-    report = inspect(args.db or default_db())
+    report = inspect(args.db or default_db(), args.integrity)
     if args.json:
         json.dump(report, sys.stdout, indent=2)
         print()
@@ -95,6 +98,8 @@ def main() -> int:
 
     print(f"path     {report['path']}")
     print(f"schema   {report['schema_version']}")
+    if report["integrity"] is not None:
+        print(f"integrity {report['integrity']}")
     for name, count in report["tables"].items():
         print(f"{name:<16} {count}")
     if report["pending_tasks"]:
