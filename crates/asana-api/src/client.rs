@@ -706,6 +706,7 @@ impl AsanaClient {
         let mut attempt: u32 = 0;
 
         loop {
+            let started = Instant::now();
             self.limiter.acquire().await;
             let permit = self
                 .semaphore
@@ -734,10 +735,11 @@ impl AsanaClient {
                     if idempotent && (err.is_timeout() || err.is_connect()) && attempt < MAX_RETRIES
                     {
                         attempt += 1;
-                        warn!(attempt, error = %err, "transport failure; retrying");
+                        warn!(method = %method, url = %url, attempt, error = %err, "transport failure; retrying");
                         tokio::time::sleep(backoff(attempt)).await;
                         continue;
                     }
+                    warn!(method = %method, url = %url, attempt, error = %err, "transport failure; giving up");
                     return Err(ApiError::Transport(err));
                 }
             };
@@ -745,7 +747,14 @@ impl AsanaClient {
             let status = response.status();
             if status.is_success() {
                 let text = response.text().await?;
-                debug!(%status, url = %url, "asana request ok");
+                debug!(
+                    %status,
+                    method = %method,
+                    attempt,
+                    elapsed_ms = started.elapsed().as_millis() as u64,
+                    url = %url,
+                    "asana request ok"
+                );
                 return Ok(text);
             }
 

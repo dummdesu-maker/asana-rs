@@ -72,7 +72,9 @@ What to look for:
 | Line | Meaning |
 |---|---|
 | `renderer selected fast=true` | GPUI Fast is active. `fast=false` means the `gpui-fast` feature is missing; wheel input will not work. |
-| `asana request ok status=... url=...` | one successful HTTP response |
+| `core command command=...` / `core event event=...` | command to event timeline, at debug |
+| `core phase phase=... elapsed_ms=...` | bootstrap, people, task, inbox and container phase duration |
+| `asana request ok status=... method=... attempt=... elapsed_ms=... url=...` | one successful HTTP response with timing and retry count |
 | `asana responded with an error` | non-2xx with method, URL, status and up to 400 body chars |
 | `transport failure; retrying` | connect/timeout on an idempotent request, with attempt number |
 | `sync handshake answered with a fresh token` | expected 412 on the first `/events` call |

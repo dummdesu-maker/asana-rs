@@ -4,7 +4,7 @@
 //! directly; it sends [`CoreCommand`]s and receives [`CoreEvent`]s.
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use asana_api::{ApiError, AsanaClient, ContainerKind, DueField, NewTask, TaskPatch};
 use chrono::Utc;
@@ -18,6 +18,30 @@ use crate::protocol::{
     ToastLevel, UserSummary, ViewId, ViewMode,
 };
 use crate::sync::{DEFAULT_TOKEN_TTL, classify, needs_full_refresh, token_is_stale};
+
+struct PhaseTimer {
+    phase: &'static str,
+    started: Instant,
+}
+
+impl PhaseTimer {
+    fn new(phase: &'static str) -> Self {
+        Self {
+            phase,
+            started: Instant::now(),
+        }
+    }
+}
+
+impl Drop for PhaseTimer {
+    fn drop(&mut self) {
+        tracing::debug!(
+            phase = self.phase,
+            elapsed_ms = self.started.elapsed().as_millis() as u64,
+            "core phase"
+        );
+    }
+}
 
 /// Configuration for a core engine instance.
 #[derive(Debug, Clone)]
@@ -252,6 +276,8 @@ impl Engine {
     // ------------------------------------------------------------- plumbing
 
     fn emit(&self, event: CoreEvent) {
+        let kind = event.kind();
+        tracing::debug!(event = kind, "core event");
         let Err(err) = self.events.try_send(event) else {
             return;
         };
@@ -259,9 +285,9 @@ impl Engine {
         // so a full channel means the event is lost. Say so loudly: the UI is
         // then starving and that is worth seeing in the log.
         if err.is_full() {
-            tracing::warn!("event channel is full; dropping an event");
+            tracing::warn!(event = kind, "event channel is full; dropping an event");
         } else {
-            tracing::debug!("event channel closed; dropping an event");
+            tracing::debug!(event = kind, "event channel closed; dropping an event");
         }
     }
 
@@ -350,6 +376,7 @@ impl Engine {
 
     /// Handles one command.
     pub async fn handle(&mut self, command: CoreCommand) {
+        tracing::debug!(command = command.kind(), "core command");
         match command {
             CoreCommand::Init => self.bootstrap().await,
             CoreCommand::SavePat(token) => {
@@ -488,6 +515,7 @@ impl Engine {
 
     /// Loads the cache, emits a snapshot, then refreshes from the network.
     pub async fn bootstrap(&mut self) {
+        let _phase = PhaseTimer::new("bootstrap");
         if let Err(err) = self.recover_pending() {
             tracing::warn!(error = %err, "could not recover pending mutations");
         }
@@ -718,6 +746,7 @@ impl Engine {
 
     /// People and field definitions: needed for editing, not for first paint.
     async fn refresh_people(&mut self, workspace_gid: &str) {
+        let _phase = PhaseTimer::new("refresh_people");
         let client = match self.client().await {
             Ok(client) => client,
             Err(_) => return,
@@ -883,6 +912,7 @@ impl Engine {
     }
 
     async fn select_task(&mut self, requested_gid: String, task_gid: String) {
+        let _phase = PhaseTimer::new("select_task");
         self.selected_task = Some(task_gid.clone());
         let container_gid = self.container.as_ref().map(|c| c.gid().to_string());
 
@@ -1542,6 +1572,7 @@ impl Engine {
 
     /// Fetches the server-side Inbox for the active workspace.
     async fn refresh_inbox(&mut self) {
+        let _phase = PhaseTimer::new("refresh_inbox");
         if self.inbox_blocked {
             return;
         }
@@ -1968,6 +1999,7 @@ impl Engine {
     // ------------------------------------------------------------------ sync
 
     async fn refresh_container(&mut self) {
+        let _phase = PhaseTimer::new("refresh_container");
         let Some(container) = self.container.clone() else {
             return;
         };
