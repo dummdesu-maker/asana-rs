@@ -157,7 +157,7 @@ cargo test-one -p asana-app -E 'test(the_drawer_groups_fields_by_project)'
 See [docs/DEBUGGING.md](docs/DEBUGGING.md) for log presets, cache inspection,
 the fixture recipe and the GPUI input limits.
 
-110 tests (28 transport, 20 cache/optimistic/sync, 15 engine, 38 shell, 9 app
+111 tests (28 transport, 20 cache/optimistic/sync, 16 engine, 38 shell, 9 app
 unit), all without a keychain or network.
 
 ## Configuration and data

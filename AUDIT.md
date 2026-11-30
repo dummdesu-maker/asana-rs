@@ -26,12 +26,12 @@ polish/docs.
 |---|---|---|
 | Format | `cargo fmt-check` | clean |
 | Lints | `cargo lint` | clean |
-| Tests | `cargo test-all --locked` | 110 passed, 0 failed |
+| Tests | `cargo test-all --locked` | 111 passed, 0 failed |
 | Build | `cargo build -p asana-app` | clean |
 | CLI | `asana-rs --print-db-path` | resolves the cache path |
 | Docs | no citation of a deleted spec, no broken code span | clean |
 
-Suite split: 28 transport, 20 cache/optimistic/sync, 15 engine, 38 shell, 9 app
+Suite split: 28 transport, 20 cache/optimistic/sync, 16 engine, 38 shell, 9 app
 unit (4 ranking, 4 Inbox labels and 1 field-chip label).
 
 ---
@@ -186,6 +186,21 @@ copy-paste section banners are gone.
 The container kind is stored with its gid; a My Tasks section move is refused
 before mutating; event drops warn and the channel is roomier; the suite gains
 echo, expired-token, Retry-After, palette-Enter and view-mode coverage.
+
+### Fifty-third pass — the drawer shows the project's fields
+
+`field_definition` builds a definition with an empty `projects` list, and the
+merge only added the project when that list differed from the incoming one. It
+always differed nowhere, so workspace library fields never gained attribution,
+and empty attribution was read as "belongs everywhere". The drawer therefore
+filled its rows from the first workspace fields instead of the project's own
+settings, and stopped at six. The merge now records the setting's project
+unconditionally, and empty attribution means "not read yet", not "global": the
+drawer, list and board only show a field under a project whose settings declare
+it, and the drawer shows every declared field rather than six. Task lists keep
+their fields because the task itself scopes them. `fields_wait_for_their_project_attribution`
+and `a_project_setting_attributes_a_workspace_field_to_its_project` cover both
+halves.
 
 ### Fifty-second pass — an unset field says so
 

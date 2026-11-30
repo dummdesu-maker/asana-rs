@@ -1748,9 +1748,9 @@ impl Engine {
             {
                 Some(existing) => {
                     // Remember which project declared it, so the drawer can group.
-                    if !existing.projects.iter().any(|gid| gid == project_gid)
-                        && existing.projects != definition.projects
-                    {
+                    // The setting's `custom_field` carries no project list, so the
+                    // endpoint's project is the only attribution available.
+                    if !existing.projects.iter().any(|gid| gid == project_gid) {
                         existing.projects.push(project_gid.to_string());
                         changed = true;
                     }

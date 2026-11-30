@@ -2616,9 +2616,7 @@ impl AppShell {
         // value: an empty chip is information ("not set" here).
         let mut fields: Vec<FieldValue> = Vec::new();
         for definition in &self.custom_fields {
-            if !(definition.projects.is_empty()
-                || definition.projects.iter().any(|gid| gid == project_gid))
-            {
+            if !definition_declared_in(definition, project_gid) {
                 continue;
             }
             let existing = detail.fields.iter().find(|field| {
@@ -2631,9 +2629,6 @@ impl AppShell {
                 value: String::new(),
                 color: None,
             }));
-            if fields.len() >= 6 {
-                break;
-            }
         }
         fields
             .iter()
@@ -2755,10 +2750,7 @@ impl AppShell {
 
     fn field_belongs_to_project(&self, field: &FieldValue, project_gid: &str) -> bool {
         self.definition_for(field)
-            .map(|definition| {
-                definition.projects.is_empty()
-                    || definition.projects.iter().any(|gid| gid == project_gid)
-            })
+            .map(|definition| definition_declared_in(definition, project_gid))
             .unwrap_or(false)
     }
 
@@ -2766,11 +2758,14 @@ impl AppShell {
         let Some(container) = self.active_container.as_deref() else {
             return true;
         };
-        self.definition_for(field)
-            .map(|definition| {
-                definition.projects.is_empty()
-                    || definition.projects.iter().any(|gid| gid == container)
-            })
+        let definition = self.definition_for(field);
+        // A task list has no project to prove membership against; its fields are
+        // already scoped by the task itself.
+        if !self.projects.iter().any(|project| project.gid == container) {
+            return definition.is_some();
+        }
+        definition
+            .map(|definition| definition_declared_in(definition, container))
             // While viewing a project, a field with no known definition cannot be
             // proven to belong here, so it stays hidden rather than flashing in.
             .unwrap_or(false)
@@ -4713,6 +4708,12 @@ fn avatar(name: &str, size: f32) -> AnyElement {
                 .text_color(foreground),
         )
         .into_any_element()
+}
+
+/// Whether a definition was declared by one project. An empty list means the
+/// attribution has not been read, not that the field belongs everywhere.
+fn definition_declared_in(definition: &CustomFieldDefinition, project_gid: &str) -> bool {
+    definition.projects.iter().any(|gid| gid == project_gid)
 }
 
 /// The text a field chip shows. An unset field says so, because an empty

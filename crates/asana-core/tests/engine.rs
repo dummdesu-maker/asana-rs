@@ -120,6 +120,24 @@ async fn mount_bootstrap(server: &MockServer) {
         .await;
 
     Mock::given(method("GET"))
+        .and(path("/projects/p1/custom_field_settings"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": [{
+                "custom_field": {
+                    "gid": "cf1",
+                    "name": "Priority",
+                    "type": "enum",
+                    "enum_options": [
+                        { "gid": "o1", "name": "Low", "color": "green" },
+                        { "gid": "o2", "name": "High", "color": "magenta" }
+                    ]
+                }
+            }]
+        })))
+        .mount(server)
+        .await;
+
+    Mock::given(method("GET"))
         .and(path("/users/me/notifications"))
         .and(query_param("workspace", "w1"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
@@ -219,6 +237,41 @@ async fn bootstrap_emits_a_snapshot_then_populates_the_project_cache() {
             .expect("token")
             .map(|(token, _)| token),
         Some("tok1".to_string())
+    );
+}
+
+#[tokio::test]
+async fn a_project_setting_attributes_a_workspace_field_to_its_project() {
+    let server = MockServer::start().await;
+    mount_bootstrap(&server).await;
+    mount_initial_sync_token(&server, "tok1").await;
+
+    let (mut engine, rx) = engine(&server);
+    engine.handle(CoreCommand::Init).await;
+    collect(&rx);
+    engine
+        .handle(CoreCommand::SelectProject {
+            view_id: 1,
+            project_gid: "p1".into(),
+        })
+        .await;
+
+    let fields = collect(&rx)
+        .into_iter()
+        .rev()
+        .find_map(|event| match event {
+            CoreEvent::CustomFieldsLoaded { fields } => Some(fields),
+            _ => None,
+        })
+        .expect("field definitions");
+    let priority = fields
+        .iter()
+        .find(|field| field.gid == "cf1")
+        .expect("the workspace field");
+    assert_eq!(
+        priority.projects,
+        vec!["p1".to_string()],
+        "the project setting is the only attribution source"
     );
 }
 

@@ -1656,23 +1656,38 @@ fn fields_wait_for_their_project_attribution(cx: &mut TestAppContext) {
         window,
         &shell,
         CoreEvent::CustomFieldsLoaded {
-            fields: vec![CustomFieldDefinition {
-                gid: "cf1".into(),
-                name: "Test".into(),
-                kind: Some("enum".into()),
-                options: vec![FieldOption {
-                    gid: "o1".into(),
-                    name: "A".into(),
-                    color: None,
-                }],
-                projects: vec!["p2".into()],
-            }],
+            fields: vec![
+                CustomFieldDefinition {
+                    gid: "cf1".into(),
+                    name: "Test".into(),
+                    kind: Some("enum".into()),
+                    options: vec![FieldOption {
+                        gid: "o1".into(),
+                        name: "A".into(),
+                        color: None,
+                    }],
+                    projects: vec!["p2".into()],
+                },
+                CustomFieldDefinition {
+                    gid: "cf2".into(),
+                    name: "Unattributed".into(),
+                    kind: Some("enum".into()),
+                    options: Vec::new(),
+                    projects: Vec::new(),
+                },
+            ],
         },
     );
 
     assert!(!shell.update(cx, |view, _| {
         view.field_visible_for_project("Test", "p1")
     }));
+    assert!(
+        !shell.update(cx, |view, _| {
+            view.field_visible_for_project("Unattributed", "p1")
+        }),
+        "a field with no attribution is not a workspace-wide field"
+    );
     assert!(!shell.update(cx, |view, _| {
         view.field_visible_for_project("Other", "p1")
     }));
