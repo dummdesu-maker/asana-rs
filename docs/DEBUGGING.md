@@ -93,9 +93,15 @@ resolved path from `--print-db-path`, or a fixture copy. The benchmark fixture
 from `scripts/gen_fixture.py` deliberately uses a reduced schema
 (`user_version = 1`, tasks and settings only), so do not read it as an app cache.
 
+The bundled inspector is read-only and tolerates the reduced fixture schema:
+
 ```powershell
-python -c "import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); print('schema', c.execute('pragma user_version').fetchone()[0]); print('tasks', c.execute('select count(*) from tasks').fetchone()[0]); print('pending', c.execute('select count(*) from tasks where sync_pending=1').fetchone()[0]); print('tokens', c.execute('select count(*) from sync_tokens').fetchone()[0]); print('settings', [r[0] for r in c.execute('select key from app_settings')])" "$(cargo run --quiet -- --print-db-path)"
+python scripts/inspect_db.py --db "$(cargo run --quiet -- --print-db-path)"
+python scripts/inspect_db.py --db .\bench\asana_cache.db --json
 ```
+
+It prints the schema version, table counts, optimistic pending tasks, and
+settings; `--json` is for scripts.
 
 Useful tables: `tasks`, `task_memberships`, `sections`, `projects`,
 `stories`, `notifications`, `sync_tokens`, `app_settings`. Optimistic writes
