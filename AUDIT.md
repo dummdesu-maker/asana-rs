@@ -26,13 +26,14 @@ polish/docs.
 |---|---|---|
 | Format | `cargo fmt-check` | clean |
 | Lints | `cargo lint` | clean |
-| Tests | `cargo test-all --locked` | 112 passed, 0 failed |
+| Tests | `cargo test-all --locked` | 114 passed, 0 failed |
 | Build | `cargo build -p asana-app` | clean |
 | CLI | `asana-rs --print-db-path` | resolves the cache path |
 | Docs | no citation of a deleted spec, no broken code span | clean |
 
-Suite split: 28 transport, 20 cache/optimistic/sync, 16 engine, 39 shell, 9 app
-unit (4 ranking, 4 Inbox labels and 1 field-chip label).
+Suite split: 28 transport, 20 cache/optimistic/sync, 16 engine, 39 shell, 11 app
+unit (4 ranking, 4 Inbox labels, 1 field-chip label and 2 annotation-colour
+checks).
 
 ---
 
@@ -186,6 +187,19 @@ copy-paste section banners are gone.
 The container kind is stored with its gid; a My Tasks section move is refused
 before mutating; event drops warn and the channel is roomier; the suite gains
 echo, expired-token, Retry-After, palette-Enter and view-mode coverage.
+
+### Fifty-fifth pass — chips use the colour Asana sent
+
+The API was already returning a colour for every enum value, and the cache kept
+it (741 distinct values, none with a missing colour where the definition had
+one). The renderer threw most of them away: `theme::annotation` knew the basic
+names but not Asana's compound ones, so `yellow-orange`, `yellow-green`,
+`blue-green`, `cool-gray`, `indigo` and `hot-pink` all fell through to grey.
+About 1,400 cached values were affected, including "In Progress" and "Completed"
+on the common Task Progress field. Every name now maps to its own palette
+colour, with the six compounds getting blended shades. Due dates are untouched
+because they do not use this function. `every_annotation_has_its_own_colour`
+and `neighbouring_annotations_stay_distinct` cover all twenty names.
 
 ### Fifty-fourth pass — a section header folds its tasks
 

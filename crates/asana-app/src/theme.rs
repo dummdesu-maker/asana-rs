@@ -25,13 +25,18 @@ mod palette {
     pub const SAPPHIRE: u32 = 0x7dc4e4;
     pub const SKY: u32 = 0x91d7e3;
     pub const TEAL: u32 = 0x8bd5ca;
+    pub const BLUE_GREEN: u32 = 0x86d5bd;
     pub const GREEN: u32 = 0xa6da95;
     pub const YELLOW: u32 = 0xeed49f;
+    pub const YELLOW_ORANGE: u32 = 0xf2c48f;
+    pub const YELLOW_GREEN: u32 = 0xc7d79b;
     pub const PEACH: u32 = 0xf5a97f;
     pub const MAROON: u32 = 0xee99a0;
     pub const RED: u32 = 0xed8796;
     pub const LAVENDER: u32 = 0xb7bdf8;
     pub const MAUVE: u32 = 0xc6a0f6;
+    pub const MAGENTA: u32 = 0xe8a6e0;
+    pub const HOT_PINK: u32 = 0xf5a3c7;
     pub const PINK: u32 = 0xf5bde6;
 }
 
@@ -46,14 +51,21 @@ fn colour(hex: u32) -> Hsla {
 pub fn annotation(name: &str) -> Hsla {
     match name {
         "yellow" | "cream" => colour(palette::YELLOW),
+        "yellow-orange" => colour(palette::YELLOW_ORANGE),
+        "yellow-green" => colour(palette::YELLOW_GREEN),
         "orange" | "peach" => colour(palette::PEACH),
-        "red" | "crimson" => colour(palette::RED),
+        "red" | "red-orange" | "crimson" => colour(palette::RED),
         "pink" | "salmon" => colour(palette::PINK),
-        "magenta" | "purple" | "violet" => colour(palette::LAVENDER),
+        "hot-pink" => colour(palette::HOT_PINK),
+        "magenta" => colour(palette::MAGENTA),
+        "purple" | "violet" => colour(palette::MAUVE),
+        "indigo" => colour(palette::LAVENDER),
         "blue" => colour(palette::BLUE),
+        "blue-green" => colour(palette::BLUE_GREEN),
+        "teal" => colour(palette::TEAL),
         "sky" | "turquoise" | "aqua" | "cyan" => colour(palette::SKY),
         "green" | "lime" => colour(palette::GREEN),
-        "teal" => colour(palette::TEAL),
+        "cool-gray" | "cool_gray" | "gray" | "grey" => colour(palette::SUBTEXT0),
         _ => colour(palette::OVERLAY1),
     }
 }
@@ -207,4 +219,57 @@ pub fn apply(cx: &mut App) {
         theme.drag_border = colour(palette::BLUE);
         theme.drop_target = colour(palette::BLUE);
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::annotation;
+
+    /// Every colour the API emits for an enum option, plus the labels Asana uses
+    /// when a field has no colour.
+    const ANNOTATIONS: [&str; 20] = [
+        "yellow",
+        "yellow-orange",
+        "orange",
+        "red",
+        "crimson",
+        "pink",
+        "hot-pink",
+        "magenta",
+        "purple",
+        "violet",
+        "indigo",
+        "blue",
+        "aqua",
+        "teal",
+        "green",
+        "yellow-green",
+        "blue-green",
+        "cool-gray",
+        "cream",
+        "lime",
+    ];
+
+    #[test]
+    fn every_annotation_has_its_own_colour() {
+        let unknown = annotation("");
+        for name in ANNOTATIONS {
+            assert_ne!(annotation(name), unknown, "{name} fell back to grey");
+        }
+    }
+
+    #[test]
+    fn neighbouring_annotations_stay_distinct() {
+        for (left, right) in [
+            ("yellow", "yellow-orange"),
+            ("yellow-orange", "orange"),
+            ("yellow-green", "green"),
+            ("pink", "hot-pink"),
+            ("magenta", "purple"),
+            ("indigo", "blue"),
+            ("teal", "blue-green"),
+        ] {
+            assert_ne!(annotation(left), annotation(right), "{left} vs {right}");
+        }
+    }
 }

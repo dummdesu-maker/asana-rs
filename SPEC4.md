@@ -451,9 +451,11 @@ token the widgets read is replaced from the palette (base, mantle, crust, text,
 subtext, surface, blue/teal/green/yellow/peach/red). Sidebar and status bar use
 mantle and crust, the drawer and popovers use mantle, selected rows use surface1
 with a blue accent border, and the list hairlines use surface1 so they read as
-separators against the base background. Annotation colours (Asana's yellow,
-orange, red, pink, purple, blue, sky, green and teal) map onto the same palette in
-`theme::annotation`, and avatars take a stable colour from a hash of the name.
+separators against the base background. Every annotation colour Asana emits
+(yellow, yellow-orange, yellow-green, orange, red-orange, crimson, pink,
+hot-pink, magenta, purple, violet, indigo, blue, sky, aqua, blue-green, teal,
+green, lime and cool-gray) maps onto the same palette in `theme::annotation`;
+avatars take a stable colour from a hash of the name.
 
 **Sidebar.** Workspace avatar and name; Inbox with an unread badge; the project
 list with an active highlight and a sync dot. A workspace switcher is
@@ -510,8 +512,9 @@ with a filled one, sending the same optimistic toggle the row checkbox uses), th
 copies the task link and closes. The link is
 `https://app.asana.com/0/0/{task_gid}/f`, and copying it confirms with a toast.
 Custom
-fields render under the section row, up to six: a chip whose field has options is
-clickable and opens a dropdown anchored at the click (the same dropdown serves
+fields render under the section row, every field the projects declare: a chip
+whose field has options is clickable and opens a dropdown anchored at the click
+(the same dropdown serves
 the list and the board; it is drawn in a `deferred` overlay, because absolute
 children of the root flex take part in its layout instead of floating over it),
 choosing an option sends `SetCustomField` with one
@@ -602,9 +605,9 @@ and view mode.
 ## 6. Acceptance gates
 
 These are the checks that must pass before a milestone is called done. They
-describe the current, runnable suite (112 tests: 28 transport, 20
-cache/optimistic/sync, 16 engine, 39 shell, 9 app unit — 4 ranking, 4 Inbox
-labels and 1 field-chip label), not an aspiration.
+describe the current, runnable suite (114 tests: 28 transport, 20
+cache/optimistic/sync, 16 engine, 39 shell, 11 app unit — 4 ranking, 4 Inbox
+labels, 1 field-chip label and 2 annotation-colour checks), not an aspiration.
 
 **Milestone 1 - transport.**
 
