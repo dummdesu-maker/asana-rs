@@ -56,10 +56,11 @@ rustup default stable-x86_64-pc-windows-gnu
 Then build and run the optimised profile (a debug GPUI build feels sluggish):
 
 ```powershell
-New-Item -ItemType Directory -Force target/tmp | Out-Null
-$env:TMP = (Resolve-Path target/tmp).Path   # only while building rusqlite
 cargo run --profile bench-ui
 ```
+
+`.cargo/config.toml` already points `TMP`/`TEMP` at `target/` for build scripts,
+which is what `rusqlite` needs on Windows.
 
 Alternatively install "Build Tools for Visual Studio" with the C++ workload and
 keep the MSVC toolchain. Both work; the GNU path needs no Visual Studio.
@@ -103,7 +104,7 @@ cargo run
 | `ASANA_PAT` (debug only) | use this token instead of the keychain |
 | `ASANA_DEBUG_OPEN_TASK=<gid>` (debug only) | open that task's drawer on start, for UI work |
 | `RUST_LOG` | tracing filter, e.g. `asana_api=debug,asana_core=debug,info` |
-| `TMP` | point somewhere short while `rusqlite` builds (long Windows paths break it) |
+| `TMP` | override build-script temp files; `.cargo/config.toml` sets this already |
 
 ## Repository layout
 
@@ -138,18 +139,22 @@ Useful files when reading the code: `engine.rs` (core loop),
 ## Development loop
 
 ```text
-cargo fmt --check
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
+cargo fmt-check
+cargo lint
+cargo test-all --locked
 ```
 
+These aliases live in `.cargo/config.toml`; `cargo test --workspace` is the
+fallback when nextest is not installed (`cargo install cargo-nextest --locked`).
 On Windows with the MSVC toolchain unavailable, prefix the commands with
-`+stable-x86_64-pc-windows-gnu`, and set `TMP` first if this is the first build
-(the `rusqlite` build script needs a short path). A single test:
+`+stable-x86_64-pc-windows-gnu`. A single test:
 
 ```text
-cargo test -p asana-app --test ui the_drawer_groups_fields_by_project
+cargo test-one -p asana-app -E 'test(the_drawer_groups_fields_by_project)'
 ```
+
+See [docs/DEBUGGING.md](docs/DEBUGGING.md) for log presets, cache inspection,
+the fixture recipe and the GPUI input limits.
 
 106 tests (27 transport, 20 cache/optimistic/sync, 15 engine, 36 shell, 8 app
 unit), all without a keychain or network.
@@ -218,6 +223,7 @@ byte. The pinned upstream commit and checksum are recorded in
 
 - [SPEC4.md](SPEC4.md): authoritative specification, budgets and deferred work
 - [AUDIT.md](AUDIT.md): code audit, fix log and remaining defects
+- [docs/DEBUGGING.md](docs/DEBUGGING.md): runbook for commands, logs, cache and GPUI limits
 - [specs/SOURCE.md](specs/SOURCE.md): pinned OAS commit, checksum and licence
 
 ## CI

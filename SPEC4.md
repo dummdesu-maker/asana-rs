@@ -73,9 +73,9 @@ Benchmark procedure (**[REQ]**):
    payload; `Init` restores pending rows from it. The next successful poll
    reconciles anything the restore could not know.
 7. **Write envelope.** Every write body is `{"data": {...}}`.
-8. **Gates.** `cargo fmt --check`,
-   `cargo clippy --workspace --all-targets -- -D warnings` and
-   `cargo test --workspace` pass before any commit that claims a milestone.
+8. **Gates.** `cargo fmt-check`, `cargo lint` and `cargo test-all --locked`
+   (nextest) pass before any commit that claims a milestone; `cargo test
+   --workspace` is the fallback where nextest is unavailable.
 
 ---
 

@@ -24,9 +24,9 @@ polish/docs.
 
 | Check | Command | Result |
 |---|---|---|
-| Format | `cargo fmt --check` | clean |
-| Lints | `cargo clippy --workspace --all-targets -- -D warnings` | clean |
-| Tests | `cargo test --workspace` | 106 passed, 0 failed |
+| Format | `cargo fmt-check` | clean |
+| Lints | `cargo lint` | clean |
+| Tests | `cargo test-all --locked` | 106 passed, 0 failed |
 | Build | `cargo build -p asana-app` | clean |
 | CLI | `asana-rs --print-db-path` | resolves the cache path |
 | Docs | no citation of a deleted spec, no broken code span | clean |

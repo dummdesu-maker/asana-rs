@@ -1,0 +1,14 @@
+# Build scripts inherit these. `rusqlite`'s bundled build fails when the temp
+# directory is a long Windows path; `target` is short and already exists when
+# the first build script runs. This replaces the manual `$env:TMP` workaround.
+[env]
+TMP = { value = "target", relative = true }
+TEMP = { value = "target", relative = true }
+
+[alias]
+# The same gates CI runs, without retyping flags.
+fmt-check = "fmt --all --check"
+lint = "clippy --workspace --all-targets -- -D warnings"
+# nextest is the primary runner; `cargo test --workspace` stays the fallback.
+test-all = "nextest run --workspace"
+test-one = "nextest run"

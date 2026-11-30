@@ -11,6 +11,9 @@ specs/*.trimmed.second.yaml
 *.db-wal
 *.db-shm
 
+# Local agent session state
+/.dsh/
+
 # Editor/OS noise
 .DS_Store
 Thumbs.db
