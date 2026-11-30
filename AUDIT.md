@@ -26,12 +26,12 @@ polish/docs.
 |---|---|---|
 | Format | `cargo fmt-check` | clean |
 | Lints | `cargo lint` | clean |
-| Tests | `cargo test-all --locked` | 106 passed, 0 failed |
+| Tests | `cargo test-all --locked` | 107 passed, 0 failed |
 | Build | `cargo build -p asana-app` | clean |
 | CLI | `asana-rs --print-db-path` | resolves the cache path |
 | Docs | no citation of a deleted spec, no broken code span | clean |
 
-Suite split: 27 transport, 20 cache/optimistic/sync, 15 engine, 36 shell, 8 app
+Suite split: 28 transport, 20 cache/optimistic/sync, 15 engine, 36 shell, 8 app
 unit (4 ranking, 4 Inbox labels).
 
 ---

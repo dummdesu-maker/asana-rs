@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use asana_api::{ApiError, AsanaClient, ContainerKind, SyncError};
 use serde_json::json;
-use wiremock::matchers::{body_json, method, path, query_param};
+use wiremock::matchers::{body_json, method, path, query_param, query_param_is_missing};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 fn client(server: &MockServer) -> AsanaClient {
@@ -123,6 +123,64 @@ async fn pagination_requests_one_hundred_per_page() {
     let url = requests[0].url.as_str();
     assert!(url.contains("limit=100"), "expected limit=100 in {url}");
     assert!(url.contains("opt_fields="), "expected opt_fields in {url}");
+}
+
+/// The task list is a working set, not an export: two full pages are returned
+/// as success even when Asana advertises a third page.
+#[tokio::test]
+async fn pagination_cap_returns_the_working_set_instead_of_failing() {
+    let server = MockServer::start().await;
+    let page = |prefix: &str, next: serde_json::Value| {
+        json!({
+            "data": (0..100)
+                .map(|index| json!({
+                    "gid": format!("{prefix}-{index}"),
+                    "name": format!("{prefix} {index}")
+                }))
+                .collect::<Vec<_>>(),
+            "next_page": next
+        })
+    };
+
+    Mock::given(method("GET"))
+        .and(path("/projects/1/tasks"))
+        .and(query_param("offset", "page-2"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(page(
+            "second",
+            json!({
+                "offset": "page-3",
+                "path": "/projects/1/tasks?limit=100&offset=page-3"
+            }),
+        )))
+        .mount(&server)
+        .await;
+
+    Mock::given(method("GET"))
+        .and(path("/projects/1/tasks"))
+        .and(query_param_is_missing("offset"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(page(
+            "first",
+            json!({
+                "offset": "page-2",
+                "path": "/projects/1/tasks?limit=100&offset=page-2"
+            }),
+        )))
+        .mount(&server)
+        .await;
+
+    let tasks = client(&server)
+        .project_tasks("1")
+        .await
+        .expect("the page cap must return rows, not an error");
+    assert_eq!(tasks.len(), 200, "two pages of one hundred");
+
+    let requests = server.received_requests().await.expect("requests recorded");
+    assert_eq!(requests.len(), 2, "the third page must not be requested");
+    assert!(
+        requests
+            .iter()
+            .all(|request| request.url.path() == "/projects/1/tasks")
+    );
 }
 
 #[tokio::test]
