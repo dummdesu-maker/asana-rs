@@ -4715,9 +4715,20 @@ fn avatar(name: &str, size: f32) -> AnyElement {
         .into_any_element()
 }
 
+/// The text a field chip shows. An unset field says so, because an empty
+/// coloured pill is indistinguishable from a loading skeleton.
+fn field_chip_text(field: &FieldValue) -> SharedString {
+    if field.value.trim().is_empty() {
+        "Not set".into()
+    } else {
+        field.value.clone().into()
+    }
+}
+
 /// One custom-field value as a coloured chip, the way Asana colours its pills.
 fn field_chip(field: &FieldValue, scope: &str) -> Stateful<Div> {
     let colour = crate::theme::annotation(field.color.as_deref().unwrap_or_default());
+    let text = field_chip_text(field);
     h_flex()
         // A stateful id, so a card can attach a click to the chip itself.
         .id(ElementId::Name(
@@ -4731,7 +4742,7 @@ fn field_chip(field: &FieldValue, scope: &str) -> Stateful<Div> {
         .bg(colour.opacity(0.16))
         .items_center()
         .child(
-            Label::new(field.value.clone())
+            Label::new(text)
                 .id(ElementId::Name(
                     format!("field-label-{scope}-{}-{}", field.name, field.value).into(),
                 ))
@@ -5076,7 +5087,10 @@ fn current_rss_mib() -> Option<f64> {
 mod tests {
     // Explicit imports: the crate glob would bring GPUI's test macro in and
     // shadow Rust's test attribute.
-    use super::{InboxItem, inbox_body, inbox_meta_action, inbox_subtype_label, inbox_title};
+    use super::{
+        FieldValue, InboxItem, field_chip_text, inbox_body, inbox_meta_action, inbox_subtype_label,
+        inbox_title,
+    };
 
     fn item(subject: Option<&str>, subtype: Option<&str>, story: Option<&str>) -> InboxItem {
         InboxItem {
@@ -5122,6 +5136,29 @@ mod tests {
         assert_eq!(inbox_title(&item), "Ship it");
         assert_eq!(inbox_meta_action(&item), Some("commented"));
         assert_eq!(inbox_body(&item).as_deref(), Some("looks good"));
+    }
+
+    /// The drawer used to draw an empty label in a coloured pill for every
+    /// unset field, which read as a loading skeleton.
+    #[test]
+    fn an_unset_field_chip_says_not_set() {
+        let mut field = FieldValue {
+            gid: "cf1".into(),
+            name: "Priority".into(),
+            value: String::new(),
+            color: None,
+        };
+        assert_eq!(field_chip_text(&field).as_ref(), "Not set");
+
+        field.value = "   ".into();
+        assert_eq!(
+            field_chip_text(&field).as_ref(),
+            "Not set",
+            "whitespace-only values are unset too"
+        );
+
+        field.value = "High".into();
+        assert_eq!(field_chip_text(&field).as_ref(), "High");
     }
 
     #[test]

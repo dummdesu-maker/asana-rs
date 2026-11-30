@@ -26,13 +26,13 @@ polish/docs.
 |---|---|---|
 | Format | `cargo fmt-check` | clean |
 | Lints | `cargo lint` | clean |
-| Tests | `cargo test-all --locked` | 109 passed, 0 failed |
+| Tests | `cargo test-all --locked` | 110 passed, 0 failed |
 | Build | `cargo build -p asana-app` | clean |
 | CLI | `asana-rs --print-db-path` | resolves the cache path |
 | Docs | no citation of a deleted spec, no broken code span | clean |
 
-Suite split: 28 transport, 20 cache/optimistic/sync, 15 engine, 36 shell, 8 app
-unit (4 ranking, 4 Inbox labels).
+Suite split: 28 transport, 20 cache/optimistic/sync, 15 engine, 38 shell, 9 app
+unit (4 ranking, 4 Inbox labels and 1 field-chip label).
 
 ---
 
@@ -186,6 +186,23 @@ copy-paste section banners are gone.
 The container kind is stored with its gid; a My Tasks section move is refused
 before mutating; event drops warn and the channel is roomier; the suite gains
 echo, expired-token, Retry-After, palette-Enter and view-mode coverage.
+
+### Fifty-second pass — an unset field says so
+
+The drawer lists every field its projects declare, and the forty-seventh pass
+gave unset ones an empty chip so they stay visible and clickable. An empty label
+in a grey rounded pill is indistinguishable from a loading skeleton, so unset
+fields now read "Not set". `an_unset_field_chip_says_not_set` covers empty and
+whitespace-only values.
+
+### Fifty-first pass — the inbox and board columns scroll
+
+The inbox's scrolled column measured 3745 px inside a 900x600 window because the
+shell's top-level flex rows kept `min-height: auto`; bounding them with
+`min_h(px(0.))` let the viewport size the scroll area. Board columns had lost
+their vertical scroll container altogether, so each section body got its own
+tracked scroll handle. `wheel_scrolls_the_inbox` and
+`wheel_scrolls_a_board_column` reproduce both before the fix.
 
 ### Fiftieth pass — tracked native scrolling, proven with real input
 
