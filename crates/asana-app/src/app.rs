@@ -148,6 +148,8 @@ pub struct AppShell {
     /// element is what actually moves on the wheel.
     drawer_scroll: ScrollHandle,
     inbox_scroll: ScrollHandle,
+    /// One vertical scroll handle per board column, keyed by section gid.
+    column_scrolls: std::collections::HashMap<String, ScrollHandle>,
     list_scroll: VirtualListScrollHandle,
     /// Native scroll handles: with the fast renderer, a tracked overflow
     /// element is what actually moves on the wheel.
@@ -289,6 +291,7 @@ impl AppShell {
             show_all_projects: false,
             drawer_scroll: ScrollHandle::new(),
             inbox_scroll: ScrollHandle::new(),
+            column_scrolls: std::collections::HashMap::new(),
             list_scroll: VirtualListScrollHandle::new(),
             project_limit: 60,
             board_card_limit: 60,
@@ -391,6 +394,35 @@ impl AppShell {
     /// Number of server-side Inbox rows.
     pub fn inbox_item_count(&self) -> usize {
         self.inbox_items.len()
+    }
+
+    /// Board column diagnostics: (offset, max offset, height, top, x, width).
+    #[doc(hidden)]
+    pub fn board_column_scroll_metrics(&self, section_gid: &str) -> (f32, f32, f32, f32, f32, f32) {
+        let Some(handle) = self.column_scrolls.get(section_gid) else {
+            return (0., 0., 0., 0., 0., 0.);
+        };
+        let bounds = handle.bounds();
+        (
+            handle.offset().y.into(),
+            handle.max_offset().y.into(),
+            bounds.size.height.into(),
+            bounds.origin.y.into(),
+            bounds.origin.x.into(),
+            bounds.size.width.into(),
+        )
+    }
+
+    /// Inbox scroll diagnostics: (offset, max offset, viewport height, viewport top).
+    #[doc(hidden)]
+    pub fn inbox_scroll_metrics(&self) -> (f32, f32, f32, f32) {
+        let bounds = self.inbox_scroll.bounds();
+        (
+            self.inbox_scroll.offset().y.into(),
+            self.inbox_scroll.max_offset().y.into(),
+            bounds.size.height.into(),
+            bounds.origin.y.into(),
+        )
     }
 
     /// Number of read rows, for the Read half of the Activity list.
@@ -3413,6 +3445,11 @@ impl AppShell {
 
         // The column owns its vertical scroll: the board scrolls sideways, each
         // column scrolls its own cards.
+        let scroll = self
+            .column_scrolls
+            .entry(section_gid.clone())
+            .or_default()
+            .clone();
 
         v_flex()
             .id(ElementId::Name(format!("column-{section_gid}").into()))
@@ -3441,7 +3478,18 @@ impl AppShell {
                     )
                     .child(Label::new(count.to_string()).text_xs().text_color(muted)),
             )
-            .child(body)
+            .child(
+                div()
+                    .id(ElementId::Name(
+                        format!("column-scroll-{section_gid}").into(),
+                    ))
+                    .flex_1()
+                    .min_h(px(0.))
+                    .w_full()
+                    .overflow_y_scroll()
+                    .track_scroll(&scroll)
+                    .child(body),
+            )
             .into_any_element()
     }
 
@@ -3985,6 +4033,7 @@ impl AppShell {
 
         v_flex()
             .size_full()
+            .min_h(px(0.))
             .child(header)
             .child(sources)
             .children(filters)
@@ -4290,6 +4339,7 @@ impl Render for AppShell {
 
         let main = h_flex()
             .flex_1()
+            .min_h(px(0.))
             .child(
                 div()
                     .id(ElementId::Name("sidebar-pane".into()))
@@ -4314,6 +4364,7 @@ impl Render for AppShell {
                     .id(ElementId::Name("body-pane".into()))
                     .flex_1()
                     .min_w(px(0.))
+                    .min_h(px(0.))
                     .h_full()
                     .on_mouse_down(
                         MouseButton::Left,

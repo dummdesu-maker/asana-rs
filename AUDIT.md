@@ -26,7 +26,7 @@ polish/docs.
 |---|---|---|
 | Format | `cargo fmt-check` | clean |
 | Lints | `cargo lint` | clean |
-| Tests | `cargo test-all --locked` | 107 passed, 0 failed |
+| Tests | `cargo test-all --locked` | 109 passed, 0 failed |
 | Build | `cargo build -p asana-app` | clean |
 | CLI | `asana-rs --print-db-path` | resolves the cache path |
 | Docs | no citation of a deleted spec, no broken code span | clean |

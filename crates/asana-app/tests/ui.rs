@@ -7,8 +7,9 @@ use asana_core::{
     UserSummary, ViewMode,
 };
 use gpui_kit::{
-    AppContext as _, Bounds, Entity, Point, Size, TestAppContext, WindowBounds, WindowHandle,
-    WindowOptions, base::Root, px,
+    AppContext as _, Bounds, Entity, Point, ScrollDelta, ScrollEvent, ScrollSource, Size,
+    TestAppContext, TouchPhase, VisualTestContext, WindowBounds, WindowHandle, WindowOptions,
+    base::Root, point, px,
 };
 
 fn fake_core() -> CoreHandle {
@@ -1728,4 +1729,142 @@ fn the_settings_menu_lists_accounts(cx: &mut TestAppContext) {
         window.refresh();
     })
     .expect("render the account switcher");
+}
+
+/// The Activity pane must scroll with the wheel, not just clip its rows.
+#[gpui_kit::test]
+fn wheel_scrolls_the_inbox(cx: &mut TestAppContext) {
+    let (window, shell) = open_shell(cx, fake_core());
+    apply(
+        cx,
+        window,
+        &shell,
+        CoreEvent::AuthSucceeded {
+            me: UserSummary {
+                gid: "u1".into(),
+                name: "Ada".into(),
+                email: None,
+            },
+        },
+    );
+    apply(
+        cx,
+        window,
+        &shell,
+        CoreEvent::SyncStateChanged {
+            syncing: false,
+            last_synced_at: None,
+            progress: None,
+        },
+    );
+    let items = (0..40)
+        .map(|i| inbox_item(&format!("n{i}"), false, &format!("Notice {i}")))
+        .collect();
+    apply(
+        cx,
+        window,
+        &shell,
+        CoreEvent::InboxLoaded {
+            items,
+            unread: 40,
+            error: None,
+        },
+    );
+    shell.update(cx, |view, cx| view.select_inbox(cx));
+    cx.update_window(window.into(), |_, window, cx| {
+        shell.update(cx, |_view, cx| cx.notify());
+        window.refresh();
+    })
+    .expect("render the activity inbox");
+
+    {
+        let mut visual = VisualTestContext::from_window(window.into(), cx);
+        visual.simulate_event(ScrollEvent {
+            position: point(px(450.), px(400.)),
+            delta: ScrollDelta::Pixels(point(px(0.), px(-240.))),
+            modifiers: Default::default(),
+            touch_phase: TouchPhase::Moved,
+            source: ScrollSource::Pointer,
+        });
+    }
+
+    let (offset, max, height, top) = shell.update(cx, |view, _| view.inbox_scroll_metrics());
+    assert!(
+        max > 0.,
+        "the inbox viewport must be bounded (height {height} at {top})"
+    );
+    assert!(
+        offset < 0.,
+        "wheel should move the inbox up, got {offset} (max {max})"
+    );
+}
+
+/// Each board column must scroll its own cards with the wheel.
+#[gpui_kit::test]
+fn wheel_scrolls_a_board_column(cx: &mut TestAppContext) {
+    let (window, shell) = open_shell(cx, fake_core());
+    apply(
+        cx,
+        window,
+        &shell,
+        CoreEvent::AuthSucceeded {
+            me: UserSummary {
+                gid: "u1".into(),
+                name: "Ada".into(),
+                email: None,
+            },
+        },
+    );
+    apply(
+        cx,
+        window,
+        &shell,
+        CoreEvent::SyncStateChanged {
+            syncing: false,
+            last_synced_at: None,
+            progress: None,
+        },
+    );
+    apply(
+        cx,
+        window,
+        &shell,
+        CoreEvent::ViewTasksLoaded {
+            view_id: 1,
+            container_gid: "p1".into(),
+            sections: vec![SectionSummary {
+                gid: "s1".into(),
+                name: "To do".into(),
+                position: 0,
+            }],
+            tasks: (0..30)
+                .map(|i| listed(&format!("t{i}"), &format!("Task {i}"), "s1"))
+                .collect(),
+            from_cache: false,
+        },
+    );
+    shell.update(cx, |view, cx| view.toggle_view(cx));
+    cx.update_window(window.into(), |_, window, cx| {
+        shell.update(cx, |_view, cx| cx.notify());
+        window.refresh();
+    })
+    .expect("render the board");
+
+    {
+        let mut visual = VisualTestContext::from_window(window.into(), cx);
+        visual.simulate_event(ScrollEvent {
+            position: point(px(400.), px(300.)),
+            delta: ScrollDelta::Pixels(point(px(0.), px(-240.))),
+            modifiers: Default::default(),
+            touch_phase: TouchPhase::Moved,
+            source: ScrollSource::Pointer,
+        });
+    }
+
+    let (offset, max, height, top, left, width) =
+        shell.update(cx, |view, _| view.board_column_scroll_metrics("s1"));
+    assert!(
+        offset < 0.,
+        "wheel should move a board column, got {offset} (max {max}, viewport {width}x{height} at {left},{top})"
+    );
 }
