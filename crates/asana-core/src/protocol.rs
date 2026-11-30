@@ -299,6 +299,38 @@ pub enum CoreCommand {
     Shutdown,
 }
 
+impl CoreCommand {
+    /// Stable label for debug logs. Not part of the wire protocol.
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Self::Init => "init",
+            Self::SavePat(_) => "save_pat",
+            Self::SelectWorkspace { .. } => "select_workspace",
+            Self::SelectProject { .. } => "select_project",
+            Self::SelectMyTasks { .. } => "select_my_tasks",
+            Self::SelectTask { .. } => "select_task",
+            Self::RefreshView { .. } => "refresh_view",
+            Self::SetWindowFocused(_) => "set_window_focused",
+            Self::ToggleTaskComplete { .. } => "toggle_task_complete",
+            Self::CreateTask { .. } => "create_task",
+            Self::UpdateTask { .. } => "update_task",
+            Self::MoveTaskToSection { .. } => "move_task_to_section",
+            Self::AddComment { .. } => "add_comment",
+            Self::RefreshInbox => "refresh_inbox",
+            Self::MarkNotificationsRead { .. } => "mark_notifications_read",
+            Self::MarkAllNotificationsRead => "mark_all_notifications_read",
+            Self::MarkNotificationsUnread { .. } => "mark_notifications_unread",
+            Self::ClearCache => "clear_cache",
+            Self::SwitchAccount { .. } => "switch_account",
+            Self::SignOut => "sign_out",
+            Self::AddAccount => "add_account",
+            Self::SetCustomField { .. } => "set_custom_field",
+            Self::SaveViewMode(_) => "save_view_mode",
+            Self::Shutdown => "shutdown",
+        }
+    }
+}
+
 /// Events emitted from the core towards the UI.
 #[derive(Debug, Clone)]
 pub enum CoreEvent {
@@ -394,4 +426,29 @@ pub enum CoreEvent {
         level: ToastLevel,
         message: String,
     },
+}
+
+impl CoreEvent {
+    /// Stable label for debug logs. Not part of the wire protocol.
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Self::AuthRequired { .. } => "auth_required",
+            Self::AuthSucceeded { .. } => "auth_succeeded",
+            Self::SnapshotLoaded { .. } => "snapshot_loaded",
+            Self::WorkspaceDataUpdated { .. } => "workspace_data_updated",
+            Self::ViewTasksLoaded { .. } => "view_tasks_loaded",
+            Self::TaskDetailLoaded { .. } => "task_detail_loaded",
+            Self::TaskUpdated { .. } => "task_updated",
+            Self::TaskCreated { .. } => "task_created",
+            Self::TempIdReplaced { .. } => "temp_id_replaced",
+            Self::TaskDeleted { .. } => "task_deleted",
+            Self::StoryAdded { .. } => "story_added",
+            Self::AccountsChanged { .. } => "accounts_changed",
+            Self::ProjectSectionsLoaded { .. } => "project_sections_loaded",
+            Self::CustomFieldsLoaded { .. } => "custom_fields_loaded",
+            Self::InboxLoaded { .. } => "inbox_loaded",
+            Self::SyncStateChanged { .. } => "sync_state_changed",
+            Self::Toast { .. } => "toast",
+        }
+    }
 }
