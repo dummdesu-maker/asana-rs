@@ -30,9 +30,8 @@ The upstream `Asana/openapi` repository is published under the MIT licence.
 The document is redistributed here unmodified for local code generation only.
 See https://github.com/Asana/openapi/blob/master/LICENSE for the canonical text.
 
-Note: an earlier draft asked for "Apache-2.0 attribution". The upstream repository
-ships an MIT licence; SPEC4 section 3.1 records MIT as the contract, so this file
-and the specification agree.
+The upstream repository ships an MIT licence, which SPEC4 section 3.1 records as
+the contract.
 
 ## Findings from exercising the document
 
@@ -74,11 +73,9 @@ and the specification agree.
    only when creating a task into a section of a real project, and only with a
    project gid; a generated request model would omit the field, so a future
    codegen step has to reintroduce it deliberately.
-8. **The keep list is a development superset, not just today's calls.** It holds
-   the operations the client performs plus the ones its next features are
-   expected to need, selected per operation so an unused method never comes
-   along. `DELETE /tasks/{task_gid}` is in on purpose: task deletion is deferred
-   by SPEC4 section 7, not cancelled.
+8. **Task deletion is deliberately in the keep list.** `DELETE /tasks/{task_gid}`
+   is deferred by SPEC4 section 7, not cancelled; selection is per operation, so
+   an unused method never tags along.
 
 ## Trimming
 

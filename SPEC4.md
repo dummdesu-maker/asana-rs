@@ -1,8 +1,7 @@
 # Project Specification: `asana-rs` (Native Rust Asana Client with GPUI)
 
-**Version:** SPEC4. Supersedes the earlier drafts and their review notes; those
-files have been removed from the tree. The corrections that produced this
-document are listed in section 8.
+**Version:** SPEC4. The corrections that produced this document are listed in
+section 8.
 
 **Basis for this document.** Every quantitative claim here was measured or
 verified against something real: the code at `d08a214`, the pinned dependency
@@ -260,14 +259,15 @@ pub async fn move_task_to_section(
 
 ## 4. `crates/asana-core`
 
-### 4.1 SQLite schema (v4)
+### 4.1 SQLite schema (v5)
 
 - One connection owned by the core thread.
 - Pragmas: `journal_mode=WAL`, `synchronous=NORMAL`, `busy_timeout=5000`,
   `foreign_keys=ON`.
 - Schema version through `PRAGMA user_version`; v1 creates the tables below, v2
   adds the partial index on pending rows, v3 adds the Inbox mirror of the
-  Notifications API, and v4 adds the custom-field column the list renders.
+  Notifications API, v4 adds the custom-field column the list renders, and v5
+  adds project recency through `projects.modified_at`.
 
 ~~~sql
 app_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)
@@ -280,7 +280,7 @@ users (gid TEXT PRIMARY KEY, name TEXT NOT NULL, email TEXT)
 workspace_users (workspace_gid TEXT NOT NULL, user_gid TEXT NOT NULL,
                  PRIMARY KEY (workspace_gid, user_gid))
 projects (gid TEXT PRIMARY KEY, workspace_gid TEXT NOT NULL, name TEXT NOT NULL,
-          color TEXT, archived INTEGER NOT NULL DEFAULT 0)
+          color TEXT, archived INTEGER NOT NULL DEFAULT 0, modified_at TEXT)
 sections (gid TEXT PRIMARY KEY, container_gid TEXT NOT NULL, name TEXT NOT NULL,
           position INTEGER NOT NULL)
 tasks (gid TEXT PRIMARY KEY, parent_gid TEXT, name TEXT NOT NULL, completed INTEGER NOT NULL,
@@ -613,7 +613,7 @@ labels), not an aspiration.
   `data` envelopes for `addProject` and `addTask`, PUT for task updates,
   `archived=false` on the project list, the Inbox page with its enum
   `opt_fields`, and `markRead` returning `failed_gids`.
-- `cargo fmt --check` and `clippy -D warnings` clean.
+- `cargo fmt-check` and `cargo lint` clean.
 
 **Milestone 2 - core.**
 
@@ -735,7 +735,7 @@ Each correction is grounded in a measurement, the vendored OAS, or the code.
 
 ---
 
-## Appendix A - reference environment and measurements
+## Appendix A: reference environment and measurements
 
 - OS: Windows 11, GNU toolchain (no MSVC linker on the reference machine).
 - rustc and cargo 1.99.1; `gpui-kit` 0.11.0 over `gpui-pre` 0.3.14.
@@ -748,7 +748,7 @@ Each correction is grounded in a measurement, the vendored OAS, or the code.
 - Debug profile: 626.7 ms and 79.7 MiB; the difference is dominated by GPU
   initialisation.
 
-## Appendix B - OAS facts
+## Appendix B: OAS facts
 
 - Pinned commit `466e40b476c01ed5e50543a5616bc83d136aba14`, SHA-256
   `48609ae9b7e203fc352cc47f72ac8804aba491ddf1409ec873480f2278ae6131`, 3.5 MB.

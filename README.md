@@ -14,10 +14,11 @@ shown in both views and editable in the drawer, optimistic writes with rollback,
 60 s delta sync with jitter, an Inbox with Asana's notifications (Activity) plus
 the app's own notices (System), a Catppuccin Macchiato theme, and a searchable
 offline cache that survives restarts. Due dates read Yesterday/Today/Tomorrow and
-are coloured red, yellow and green, otherwise the short date. Rows carry a
-move-to-next-section button and keep four custom-field chips, editable on the
-board. Esc closes the palette or drawer, Cmd/Ctrl+K opens the palette, and Enter
-signs in, adds a subtask, posts a comment or opens the palette's best hit.
+are coloured red, yellow and green, otherwise short. Rows carry a
+move-to-next-section button and four custom-field chips, editable on the
+board. Esc closes the palette or drawer; Cmd/Ctrl+K opens the palette;
+Enter signs in, adds a subtask, posts a comment or opens the palette's best
+hit.
 
 Known gap: vertical wheel scrolling works in the task list. Inbox and board
 vertical scrolling are still under investigation; the board scrolls
@@ -188,8 +189,8 @@ $env:RUST_LOG = "asana_api=debug,asana_core=debug,asana_app=debug,info"
 Startup logs `renderer selected fast=true` — if that says `false`, the
 `gpui-fast` feature did not reach the binary and wheel input will not work.
 
-API requests are logged with method-agnostic detail; pagination truncation is
-logged as `pagination truncated at the page cap` (a working-set limit, not an
+API requests log method, status, attempt and elapsed time. Pagination truncation
+is logged as `pagination truncated at the page cap` (a working-set limit, not an
 error).
 
 ## Benchmark
@@ -230,13 +231,12 @@ byte. The pinned upstream commit and checksum are recorded in
 
 [.github/workflows/ci.yml](.github/workflows/ci.yml) runs formatting, clippy and
 the full suite on `windows-latest` and `ubuntu-latest`, and reproduces the OAS
-trim byte for byte. The repository now has a GitHub remote, so the workflow runs
-on pushes and pull requests to `main`. A `windows-latest` release build
-(with `fxc`) is still required before SPEC4's release gate is met.
+trim byte for byte. The workflow runs on pushes and pull requests to `main`.
+A `windows-latest` release build (with `fxc`) is still required before SPEC4's
+release gate is met.
 
 ## Notes
 
-- Asana has no `PATCH /tasks/{gid}` route; task updates use `PUT`.
 - The Inbox has two sources: Asana's Notifications API (Activity) and the app's
   own session log (System). The API has no archive and no browser-push
   preference matrix, so Activity splits on read state only.

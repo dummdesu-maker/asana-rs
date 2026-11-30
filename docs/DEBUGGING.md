@@ -1,9 +1,9 @@
 # Debugging asana-rs
 
-This is the agent-facing runbook. It assumes a checkout at the repository root;
-commands are cross-platform unless marked Windows.
+Agent-facing runbook. Run commands from the repository root; they are
+cross-platform unless marked Windows.
 
-## Gates (use these exact commands)
+## Gates
 
 The workspace config in `.cargo/config.toml` defines the aliases and points
 `TMP`/`TEMP` at `target/`, so a fresh Windows build needs no manual
@@ -64,15 +64,13 @@ Release builds only read the OS keychain.
 
 ```powershell
 $env:RUST_LOG = "asana_api=debug,asana_core=debug,asana_app=debug,info"
-.	argetench-uiasana-rs.exe --db-path .enchasana_cache.db
+.\target\bench-ui\asana-rs.exe --db-path .\bench\asana_cache.db
 ```
-
-What to look for:
 
 | Line | Meaning |
 |---|---|
 | `renderer selected fast=true` | GPUI Fast is active. `fast=false` means the `gpui-fast` feature is missing; wheel input will not work. |
-| `core command command=...` / `core event event=...` | command to event timeline, at debug |
+| `core command command=...` / `core event event=...` | command-to-event timeline at debug |
 | `core phase phase=... elapsed_ms=...` | bootstrap, people, task, inbox and container phase duration |
 | `asana request ok status=... method=... attempt=... elapsed_ms=... url=...` | one successful HTTP response with timing and retry count |
 | `asana responded with an error` | non-2xx with method, URL, status and up to 400 body chars |
@@ -137,14 +135,14 @@ coordinate-brittle and need a visible desktop).
 | Sign-in gate after a working session | 401 in the log; keychain entry or `ASANA_PAT` scope |
 | Empty Inbox, one warning | token lacks `notifications:read`/`notifications:write` |
 | Endless "Syncing" | a container refresh failed; look for `could not refresh the view` and the request URL |
-| Startup feels slow | timestamps of task/field pages; the task list is capped at 2 pages |
+| Startup feels slow | `core phase` lines and request timings; the task list is capped at 2 pages |
 | Wheel does nothing | `renderer selected fast=false` (missing `gpui-fast` feature) or a scroll pane without `track_scroll` |
 | Toast about a cache write | `could not cache ...` line carries the SQLite error |
 | `Duplicate a11y node id` panic | two interactive elements share an `ElementId`; scope ids by surface |
 
 ## Change verification
 
-Before calling a change done:
+Before declaring a change done:
 
 ```text
 git status --short              # only intended files
@@ -162,8 +160,7 @@ not claim a fix when only a narrower check ran; say what was executed.
 ## Known tooling limits
 
 - `cargo nextest` is not part of the Rust toolchain; install it with
-  `cargo install cargo-nextest --locked` or use `cargo test --workspace`.
-  CI installs it explicitly.
+  `cargo install cargo-nextest --locked`. CI installs it explicitly.
 - Release builds of the GPUI stack need the Windows SDK HLSL compiler
   (`fxc`); use `--profile bench-ui` locally.
 - The OS keychain is not available in CI; tests use `MemoryTokenStore`.

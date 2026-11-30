@@ -49,19 +49,21 @@ After modifications, run the smallest relevant test first.
 
 Then run the same gates CI runs:
 
-`cargo fmt-check`
-
-`cargo lint`
-
-`cargo test-all --locked`
+```text
+cargo fmt-check
+cargo lint
+cargo test-all --locked
+```
 
 `cargo test --workspace` is the fallback when nextest is not installed.
 `.cargo/config.toml` points build-script `TMP`/`TEMP` at `target/`, so a fresh
 Windows checkout needs no manual temp-directory setup.
 
-For UI changes, verify the actual rendered application and interaction whenever possible.
+For UI changes, verify the actual rendered application and interaction whenever
+possible.
 
-For API changes, use deterministic mocked responses. Never require a production Asana account for ordinary unit tests.
+For API changes, use deterministic mocked responses. Never require a production
+Asana account for ordinary unit tests.
 
 ## Debugging Requirements
 
