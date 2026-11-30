@@ -388,6 +388,70 @@ fn the_authenticated_shell_renders_sections_and_rows(cx: &mut TestAppContext) {
     .expect("render the authenticated shell");
 }
 
+/// A section header folds its own tasks and leaves the other sections alone.
+#[gpui_kit::test]
+fn a_section_folds_its_tasks_in_the_list(cx: &mut TestAppContext) {
+    let (window, shell) = open_shell(cx, fake_core());
+    apply(
+        cx,
+        window,
+        &shell,
+        CoreEvent::ViewTasksLoaded {
+            view_id: 1,
+            container_gid: "p1".into(),
+            sections: vec![
+                SectionSummary {
+                    gid: "s1".into(),
+                    name: "To do".into(),
+                    position: 0,
+                },
+                SectionSummary {
+                    gid: "s2".into(),
+                    name: "Doing".into(),
+                    position: 1,
+                },
+            ],
+            tasks: vec![
+                listed("t1", "One", "s1"),
+                listed("t2", "Two", "s2"),
+                listed("t3", "Three", "s1"),
+            ],
+            from_cache: false,
+        },
+    );
+
+    assert_eq!(
+        shell.update(cx, |view, _| view.visible_task_names()),
+        vec!["One".to_string(), "Three".to_string(), "Two".to_string()]
+    );
+
+    shell.update(cx, |view, cx| view.toggle_section("s1", cx));
+    assert!(shell.update(cx, |view, _| view.section_collapsed("s1")));
+    assert_eq!(
+        shell.update(cx, |view, _| view.visible_task_names()),
+        vec!["Two".to_string()],
+        "the folded section keeps its header but not its tasks"
+    );
+    cx.update_window(window.into(), |_, window, cx| {
+        shell.update(cx, |_view, cx| cx.notify());
+        window.refresh();
+    })
+    .expect("render the folded list");
+
+    shell.update(cx, |view, cx| view.toggle_section("s2", cx));
+    assert_eq!(
+        shell.update(cx, |view, _| view.visible_task_names()),
+        Vec::<String>::new()
+    );
+
+    shell.update(cx, |view, cx| view.toggle_section("s1", cx));
+    assert_eq!(
+        shell.update(cx, |view, _| view.visible_task_names()),
+        vec!["One".to_string(), "Three".to_string()],
+        "unfolding restores only that section's rows"
+    );
+}
+
 /// Toasts become System notices; the badge belongs to Asana's Inbox, not to them.
 #[gpui_kit::test]
 fn toasts_land_in_the_system_inbox(cx: &mut TestAppContext) {

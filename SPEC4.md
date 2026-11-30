@@ -476,8 +476,9 @@ chip and the assignee all open the same dropdown as a field chip: sections with
 the current one checked, quick due dates, and the user list. Board cards carry the
 same three menus, and a chip with enum options opens the option list. Each row and each
 section header carries a one-pixel hairline, so a long list reads as rows instead
-of a block of text. Section headers are 40 px with a chevron and a count; they are
-not collapsible (**[DEFERRED]**). The whole row opens the drawer.
+of a block of text. Section headers are 40 px with a chevron and a count;
+clicking one folds that section's tasks while leaving its header and the other
+sections in place. The whole row opens the drawer.
 
 **Board view.** One column per section plus a "No section" column, each with a
 name and count header and card shells. Column width is derived from the window and
@@ -502,8 +503,8 @@ coloured square, name, and the project's own section dropdown (the detail load
 fetches the sections of every project the task belongs to, and a move targets that
 project even when it is not open), and the open group lists the
 custom fields that project declares, editable in place. Attribution comes from
-`GET /projects/{gid}/custom_field_settings`; a definition with no project list is
-shown under every project. The header has no title text: it leads
+`GET /projects/{gid}/custom_field_settings`; a definition with no project list has
+not been read yet, so it is not shown under a project. The header has no title text: it leads
 with the completion button ("Mark complete" with an open circle, or "Completed"
 with a filled one, sending the same optimistic toggle the row checkbox uses), then
 copies the task link and closes. The link is
@@ -601,8 +602,8 @@ and view mode.
 ## 6. Acceptance gates
 
 These are the checks that must pass before a milestone is called done. They
-describe the current, runnable suite (111 tests: 28 transport, 20
-cache/optimistic/sync, 16 engine, 38 shell, 9 app unit — 4 ranking, 4 Inbox
+describe the current, runnable suite (112 tests: 28 transport, 20
+cache/optimistic/sync, 16 engine, 39 shell, 9 app unit — 4 ranking, 4 Inbox
 labels and 1 field-chip label), not an aspiration.
 
 **Milestone 1 - transport.**
@@ -682,7 +683,7 @@ current behaviour:
 - **Quick add** at the container level, including the `N` shortcut and a header
   "+ Add Task" button.
 - **Due time** editing (`DueUpdate::DateTime` is reserved).
-- **User-resizable drawer**, collapsible sections, and drag-and-drop on the board.
+- **User-resizable drawer** and drag-and-drop on the board.
 - **Palette** on `component::command` with quick actions.
 - **Cross-project task moves** from the UI.
 - **Tags, favourites, offline mutation queue, OAuth and multi-account, task
@@ -715,7 +716,7 @@ Each correction is grounded in a measurement, the vendored OAS, or the code.
 | C11 | `SyncStateChanged { progress }` as pages land | `progress` is reserved and always `None` | Nothing produces it; stating otherwise was fiction. |
 | C12 | My Tasks view with periodic re-fetch | Core fallback only; the shell has no such entry | Removed at the product owner's request. |
 | C13 | `Resizable` drawer | Fixed width clamped to 300-440 px | The drawer is not user-resizable. |
-| C14 | Collapsible section headers | Static headers with a chevron and count | Not implemented. |
+| C14 | Collapsible section headers | Headers with a chevron and count that fold their own tasks | Delivered after the initial SPEC4 pass. |
 | C15 | Header "+ Add Task" and `N` quick-add | Deferred with the rest of container-level creation | Not implemented. |
 | C16 | Due-time path for `due_at` | Deferred; the enum variant is reserved | No UI produces a due time. |
 | C17 | Palette built on `component::command` | Local scorer; the component is deferred | The palette is a custom list with a tested scorer. |

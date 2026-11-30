@@ -26,12 +26,12 @@ polish/docs.
 |---|---|---|
 | Format | `cargo fmt-check` | clean |
 | Lints | `cargo lint` | clean |
-| Tests | `cargo test-all --locked` | 111 passed, 0 failed |
+| Tests | `cargo test-all --locked` | 112 passed, 0 failed |
 | Build | `cargo build -p asana-app` | clean |
 | CLI | `asana-rs --print-db-path` | resolves the cache path |
 | Docs | no citation of a deleted spec, no broken code span | clean |
 
-Suite split: 28 transport, 20 cache/optimistic/sync, 16 engine, 38 shell, 9 app
+Suite split: 28 transport, 20 cache/optimistic/sync, 16 engine, 39 shell, 9 app
 unit (4 ranking, 4 Inbox labels and 1 field-chip label).
 
 ---
@@ -186,6 +186,17 @@ copy-paste section banners are gone.
 The container kind is stored with its gid; a My Tasks section move is refused
 before mutating; event drops warn and the channel is roomier; the suite gains
 echo, expired-token, Retry-After, palette-Enter and view-mode coverage.
+
+### Fifty-fourth pass — a section header folds its tasks
+
+The list already painted a 40 px section header with a chevron and a count, but
+the chevron was decoration. A header now toggles a per-section folded set: the
+header stays, its tasks leave the row list, row sizes are rebuilt and the chevron
+points right. Folding one section leaves the others alone, and unfolding restores
+only that section. The header's count id is scoped by section gid, so two
+sections with the same count no longer share an a11y id.
+`a_section_folds_its_tasks_in_the_list` covers fold, unfold and the untouched
+neighbour.
 
 ### Fifty-third pass — the drawer shows the project's fields
 

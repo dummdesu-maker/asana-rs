@@ -96,6 +96,7 @@ pub struct AppShell {
     active_workspace: Option<String>,
     projects: Vec<ProjectSummary>,
     sections: Vec<SectionSummary>,
+    collapsed_sections: Vec<String>,
     tasks: Vec<TaskListItem>,
     active_container: Option<String>,
     view_mode: ViewMode,
@@ -251,6 +252,7 @@ impl AppShell {
             active_workspace: None,
             projects: Vec::new(),
             sections: Vec::new(),
+            collapsed_sections: Vec::new(),
             tasks: Vec::new(),
             active_container: None,
             view_mode: ViewMode::List,
@@ -824,6 +826,9 @@ impl AppShell {
                 gid: section.gid.clone(),
                 name: section.name.clone(),
             });
+            if self.section_is_collapsed(&section.gid) {
+                continue;
+            }
             for task in self
                 .tasks
                 .iter()
@@ -2373,6 +2378,8 @@ impl AppShell {
                     .iter()
                     .filter(|task| task.section_gid.as_deref() == Some(gid.as_str()))
                     .count();
+                let collapsed = self.section_is_collapsed(&gid);
+                let click_gid = gid.clone();
                 h_flex()
                     .id(ElementId::Name(format!("section-{gid}").into()))
                     .w_full()
@@ -2382,11 +2389,19 @@ impl AppShell {
                     .items_center()
                     .border_b_1()
                     .border_color(cx.theme().border)
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.toggle_section_collapsed(&click_gid, cx);
+                    }))
                     .child(
-                        Icon::new(IconName::ChevronDown)
-                            .w(px(13.))
-                            .h(px(13.))
-                            .text_color(muted),
+                        Icon::new(if collapsed {
+                            IconName::ChevronRight
+                        } else {
+                            IconName::ChevronDown
+                        })
+                        .w(px(13.))
+                        .h(px(13.))
+                        .text_color(muted),
                     )
                     .child(
                         Label::new(name)
@@ -2396,7 +2411,7 @@ impl AppShell {
                     )
                     .child(
                         Label::new(count.to_string())
-                            .id(ElementId::Name(format!("count-{count}").into()))
+                            .id(ElementId::Name(format!("section-count-{gid}").into()))
                             .text_xs()
                             .text_color(muted),
                     )
@@ -2586,6 +2601,26 @@ impl AppShell {
         .into_any_element()
     }
 
+    /// Whether a list section's tasks are folded under its header.
+    fn section_is_collapsed(&self, section_gid: &str) -> bool {
+        self.collapsed_sections.iter().any(|gid| gid == section_gid)
+    }
+
+    /// Folds one list section; its header stays so it can be unfolded.
+    fn toggle_section_collapsed(&mut self, section_gid: &str, cx: &mut Context<Self>) {
+        if let Some(index) = self
+            .collapsed_sections
+            .iter()
+            .position(|gid| gid == section_gid)
+        {
+            self.collapsed_sections.remove(index);
+        } else {
+            self.collapsed_sections.push(section_gid.to_string());
+        }
+        self.rebuild_rows();
+        cx.notify();
+    }
+
     /// Toggles one project group in the drawer.
     fn toggle_project_collapsed(&mut self, project_gid: &str, cx: &mut Context<Self>) {
         if let Some(index) = self
@@ -2681,6 +2716,30 @@ impl AppShell {
     #[doc(hidden)]
     pub fn detail_pending(&self) -> bool {
         self.pending_detail.is_some()
+    }
+
+    /// Folds one list section (UI tests drive this).
+    #[doc(hidden)]
+    pub fn toggle_section(&mut self, section_gid: &str, cx: &mut Context<Self>) {
+        self.toggle_section_collapsed(section_gid, cx);
+    }
+
+    /// Whether a list section is folded (UI tests drive this).
+    #[doc(hidden)]
+    pub fn section_collapsed(&self, section_gid: &str) -> bool {
+        self.section_is_collapsed(section_gid)
+    }
+
+    /// Task titles currently represented by rows, i.e. not folded away.
+    #[doc(hidden)]
+    pub fn visible_task_names(&self) -> Vec<String> {
+        self.rows
+            .iter()
+            .filter_map(|row| match row {
+                Row::Task(task) => Some(task.name.clone()),
+                Row::Section { .. } => None,
+            })
+            .collect()
     }
 
     /// Whether the drawer has collapsed one project group.
